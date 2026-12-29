@@ -103,7 +103,7 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 
 ### 运行测试
 ```powershell
-cd rust-core; cargo test
+cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/search-engine.test.js
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS

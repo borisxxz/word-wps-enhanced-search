@@ -31,11 +31,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run unit tests before release
-        shell: pwsh
-        run: |
-          Push-Location rust-core; cargo test --locked; Pop-Location
-          node --test tests/search-engine.test.js
+      - name: Run Rust core tests
+        working-directory: rust-core
+        run: cargo test --locked
+      - name: Run JS core tests
+        run: node --test tests/search-engine.test.js
       - name: Build universal x64 + x86 binaries & GUI Setup.exe
         id: build
         shell: pwsh

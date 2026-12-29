@@ -4,7 +4,7 @@ main:
         image: rust:latest
       stages:
         - name: Rust 核心单元测试
-          script: cd rust-core && cargo test
+          script: cd rust-core && cargo test --locked
     - docker:
         image: node:22-slim
       stages:
@@ -15,7 +15,7 @@ main:
         image: rust:latest
       stages:
         - name: Rust 核心单元测试
-          script: cd rust-core && cargo test
+          script: cd rust-core && cargo test --locked
     - docker:
         image: node:22-slim
       stages:
