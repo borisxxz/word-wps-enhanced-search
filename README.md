@@ -111,6 +111,57 @@ powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 
 ---
 
+## 常见问题 / FAQ
+
+<details>
+<summary><b>1. 双击安装包时 Windows 弹出“Windows 已保护你的电脑（SmartScreen）”怎么办？</b></summary>
+
+本项目为个人免费开源软件，暂未购买商业代码签名证书，新发布版本在 Windows Defender SmartScreen 首次打开时可能出现蓝色安全提示：
+1. 点击弹窗上的 **「更多信息」** → **「仍要运行」** 即可继续安装。
+2. 如需核验安装包未被篡改，可在 PowerShell 运行 `Get-FileHash .\WordEnhancedSearch-Setup-v1.2.0.exe -Algorithm SHA256`，与 Release 页面附带的 `SHA256SUMS.txt` 逐位比对；也可自行克隆源码执行 `build.ps1` 本地构建。
+</details>
+
+<details>
+<summary><b>2. WPS 文字安装后顶部没有出现「增强搜索」选项卡？</b></summary>
+
+1. **彻底重启 WPS**：关闭所有 WPS 文档后，检查任务栏右下角系统托盘，右键 WPS 图标选择 **退出**，再重新打开。
+2. **开启 COM 加载项信任**：进入 WPS「文件 → 选项 → 信任中心」，勾选 **“启用所有第三方 COM 加载项”** 并重启。
+3. **确认位数兼容**：请使用 **`v1.2.0` 及以上版本**（内置 `x64 + x86` 双架构核心，自动适配 64 位与 32 位 WPS）。
+</details>
+
+<details>
+<summary><b>3. Word 中插件偶发未加载或被自动禁用怎么办？</b></summary>
+
+安装程序已自动写入 Office `DoNotDisableAddinList` 防禁用保护并清理历史崩溃记录；如公司组策略限制了加载项，可在 Word「文件 → 选项 → 加载项 → 底部管理选择 `COM 加载项` → 转到」中重新勾选 **增强搜索**。
+</details>
+
+<details>
+<summary><b>4. 没学过正则，常用高频表达式怎么快速上手？</b></summary>
+
+打开插件第 4 个标签页 **「正则语法 / Regex Ref」**（或点击顶部功能区 **「正则语法表」**），内置 **67 条** 分类规则与 **10 条复合实战配方**，双击任意一行即可直接插入查找框：
+- **行首指定词到指定字结尾**：`^开头词[^\r\n结尾字]*结尾字`
+- **行首指定词到整行结束**：`^开头词[^\r\n]*`
+- **提取中文括号内文本（不含括号）**：`(?<=（)[^）]+(?=）)`
+- **匹配金额 / 日期 / 条款**：直接使用快捷宏 `\money`、`\date`、`\clause`
+</details>
+
+<details>
+<summary><b>5. 如何彻底卸载？会不会影响其他已装插件？</b></summary>
+
+打开 Windows **「设置 → 应用 → 已安装的应用」** 找到「增强搜索 (Enhanced Search)」点击卸载即可（也可重新运行安装 `.exe` 选择卸载）。卸载过程采用精确键值移除，**绝不清空** WPS `AddinsWL` 中其他插件的白名单记录；卸载时可自主勾选是否同步清除本地收藏表达式与日志。
+</details>
+
+<details>
+<summary><b>6. 维护者说明：如何开启 GitHub 打标签后自动镜像发版到 CNB？</b></summary>
+
+仓库 `.github/workflows/release.yml` 已内置 `mirror-to-cnb` 作业：
+1. 在 CNB「个人设置 → 访问令牌」创建一个**最小权限令牌**（建议仅授权本仓库，勾选 `repo-code:rw` 与 `repo-release:rw`）。
+2. 在 GitHub 本仓库「Settings → Secrets and variables → Actions → Repository secrets」中新增名为 **`CNB_TOKEN`** 的密钥。
+3. 此后只需推送 `v*` 标签（如 `git tag -a v1.3.0 -m "v1.3.0" && git push origin v1.3.0`），GitHub Actions 会自动编译 `x64 + x86` 安装包、发布 GitHub Release，并将同份安装包与 `SHA256SUMS.txt` 自动镜像到 CNB Release（未配置 `CNB_TOKEN` 时自动跳过，不影响 GitHub 发版）。
+</details>
+
+---
+
 ## 开源协议 / License
 
 本项目采用 [MIT License](LICENSE) 开源。
