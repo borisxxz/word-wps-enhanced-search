@@ -1,0 +1,90 @@
+﻿param(
+    [string]$BinDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "dist\win-com"),
+    [switch]$RequireX86
+)
+
+$ErrorActionPreference = "Stop"
+$dllPath = Join-Path $BinDir "EnhancedSearchAddIn.dll"
+if (-not (Test-Path $dllPath)) { throw "Missing managed DLL: $dllPath" }
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("es_arch_smoke_" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+try {
+    $csPath = Join-Path $tmp "ArchSmoke.cs"
+    $code = @'
+using System;
+using System.Collections.Generic;
+using EnhancedSearchAddIn;
+
+public static class ArchSmoke
+{
+    public static int Main()
+    {
+        try
+        {
+            string arch = IntPtr.Size == 8 ? "x64" : "x86";
+            var segs = new List<object>
+            {
+                new Dictionary<string, object>
+                {
+                    { "id", "p0" },
+                    { "storyType", "body" },
+                    { "page", 1 },
+                    { "text", "合同总金额￥1280元整，支持32位与64位引擎。" },
+                    { "runs", new List<object>() }
+                }
+            };
+            var opts = new Dictionary<string, object>
+            {
+                { "mode", "regex" },
+                { "query", "\\money" }
+            };
+            var req = new Dictionary<string, object>
+            {
+                { "segments", segs },
+                { "options", opts }
+            };
+            var res = RustCoreBridge.Invoke("search", req) as Dictionary<string, object>;
+            if (res == null || !res.ContainsKey("matches"))
+                throw new InvalidOperationException("Invalid response from RustCoreBridge (" + arch + ")");
+            var matches = res["matches"] as System.Collections.ICollection;
+            if (matches == null || matches.Count < 1)
+                throw new InvalidOperationException("Expected >=1 match in " + arch);
+            Console.WriteLine("[PASS] EnhancedSearch RustCoreBridge (" + arch + ") returned " + matches.Count + " match(es).");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("[FAIL] " + ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+}
+'@
+    [IO.File]::WriteAllText($csPath, $code, [Text.Encoding]::UTF8)
+
+    # Copy AddIn + native into temp test folder so LoadLibrary resolves relative to assembly
+    Copy-Item $dllPath $tmp -Force
+    Copy-Item -Recurse -Force (Join-Path $BinDir "native") (Join-Path $tmp "native")
+
+    $archs = @(
+        @{ Name = "x64"; Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; Platform = "x64"; Native = (Join-Path $tmp "native\x64\enhanced_search_core.dll"); Required = $true },
+        @{ Name = "x86"; Csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe";   Platform = "x86"; Native = (Join-Path $tmp "native\x86\enhanced_search_core.dll"); Required = [bool]$RequireX86 }
+    )
+
+    foreach ($a in $archs) {
+        if (-not (Test-Path $a.Native)) {
+            if ($a.Required) { throw "Missing required $($a.Name) native DLL: $($a.Native)" }
+            Write-Host "[SKIP] $($a.Name) native DLL not present."
+            continue
+        }
+        $exe = Join-Path $tmp "smoke_$($a.Name).exe"
+        & $a.Csc /nologo /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'EnhancedSearchAddIn.dll')" $csPath
+        if ($LASTEXITCODE -ne 0) { throw "csc failed for $($a.Name)" }
+        & $exe
+        if ($LASTEXITCODE -ne 0) { throw "Native $($a.Name) FFI smoke test failed ($LASTEXITCODE)" }
+    }
+} finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+}

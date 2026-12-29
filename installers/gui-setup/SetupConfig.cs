@@ -7,7 +7,7 @@ namespace PluginSetup
     internal static class SetupConfig
     {
         public const string AppId = "WordEnhancedSearch";
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
         public const string Publisher = "Word/WPS Open Plugins";
         public const string RepoUrl = "https://github.com/borisxxz/word-wps-enhanced-search";
 
@@ -45,14 +45,14 @@ namespace PluginSetup
             "• 四种搜索模式：正则+中文宏、布尔/NEAR 邻近、简繁模糊与仅按格式查找",
             "• 原位保格式替换、多规则批量清洗（具体命中预演 + 单步 Ctrl+Z 撤销）",
             "• 内置 67 条正则语法与复合实战速查表，支持 7 色无损高亮与一键导出",
-            "• Rust 原生引擎 + 零浏览器架构，免管理员安装，同时支持 Word 与 WPS"
+            "• Rust 原生引擎 + 零浏览器架构，免管理员安装，同时支持 64/32 位 Word 与 WPS"
         };
 
         public static readonly string[] HighlightsEn = {
             "• Four search modes: Regex + Macros, Boolean / NEAR, SC/TC Fuzzy & Format-Only",
             "• Format-preserving replace & multi-rule Batch Clean (concrete preview + single Ctrl+Z)",
             "• Built-in 67-entry Regex Reference & Recipes table, 7-color lossless highlights & export",
-            "• Native Rust core + zero-browser WinForms UI, no admin needed, for Word & WPS"
+            "• Native Rust core + zero-browser UI, no admin needed, for 64/32-bit Word & WPS"
         };
 
         public static void DrawBrandEmblem(Graphics g, float x, float y, float size)

@@ -520,6 +520,7 @@ namespace PluginSetup
     {
         private readonly float _sc;
         private readonly bool _uninstallOnlyMode;
+        private readonly string _archBadge;
         private bool _isZh;
         private int _step; // 0=Welcome, 1=Options, 2=Progress, 3=Finish, 4=UninstallConfirm
         private bool _busy;
@@ -569,6 +570,7 @@ namespace PluginSetup
         public SetupWizardForm(bool uninstallMode, string overrideDir)
         {
             _uninstallOnlyMode = uninstallMode;
+            _archBadge = DetectBundledArchLabel();
             _isZh = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
             _sc = DpiUtil.GetScale();
             _existingDir = InstallerEngine.GetExistingInstallDir();
@@ -617,6 +619,33 @@ namespace PluginSetup
         }
 
         private int S(int v) { return Math.Max(1, (int)Math.Round(v * _sc)); }
+
+        private static string DetectBundledArchLabel()
+        {
+            try
+            {
+                bool has64 = false, has32 = false;
+                using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload.zip"))
+                {
+                    if (s != null)
+                    {
+                        using (var zip = new ZipArchive(s, ZipArchiveMode.Read))
+                        {
+                            foreach (var e in zip.Entries)
+                            {
+                                string n = (e.FullName ?? "").Replace('\\', '/');
+                                if (n.IndexOf("native/x64/", StringComparison.OrdinalIgnoreCase) >= 0) has64 = true;
+                                if (n.IndexOf("native/x86/", StringComparison.OrdinalIgnoreCase) >= 0) has32 = true;
+                            }
+                        }
+                    }
+                }
+                if (has64 && has32) return "x64 / x86";
+                if (has32) return "x86";
+            }
+            catch { }
+            return "x64";
+        }
 
         private Button MakeBtn(string text, bool primary, bool danger = false)
         {
@@ -740,7 +769,7 @@ namespace PluginSetup
                 TextRenderer.DrawText(g, title, fSideTitle, new Rectangle(S(20), S(102), r.Width - S(28), S(32)), Color.White,
                     TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             }
-            TextRenderer.DrawText(g, "v" + SetupConfig.Version + "  ·  x64", _fSmall, new Rectangle(S(20), S(136), r.Width - S(28), S(20)),
+            TextRenderer.DrawText(g, "v" + SetupConfig.Version + "  ·  " + _archBadge, _fSmall, new Rectangle(S(20), S(136), r.Width - S(28), S(20)),
                 Color.FromArgb(219, 234, 254), TextFormatFlags.Left | TextFormatFlags.NoPrefix);
 
             // Step list

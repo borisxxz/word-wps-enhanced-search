@@ -1,5 +1,6 @@
 ﻿param(
-    [switch]$SkipRustBuild
+    [switch]$SkipRustBuild,
+    [switch]$RequireX86
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,8 +25,9 @@ Get-ChildItem -Path $distWin -Filter "*.old.*" -Recurse -ErrorAction SilentlyCon
     try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch {}
 }
 
-# 1. Build Rust core cdylib (x64 + optional x86 if target installed)
+# 1. Build Rust core cdylib (x64 + optional/required x86 for 32-bit Word/WPS)
 $rustDir = Join-Path $root "rust-core"
+$x86Target = $null
 if (-not $SkipRustBuild) {
     Write-Host "[Plugin 1] Building Rust core (release x64) ..."
     Push-Location $rustDir
@@ -35,10 +37,21 @@ if (-not $SkipRustBuild) {
 
         $installedTargets = ""
         try { $installedTargets = (rustup target list --installed 2>$null) -join "`n" } catch {}
-        if ($installedTargets -match 'i686-pc-windows-gnu') {
-            Write-Host "[Plugin 1] Building optional Rust core (release x86) ..."
-            cargo build --release --target i686-pc-windows-gnu
-            if ($LASTEXITCODE -ne 0) { Write-Warning "[Plugin 1] Optional x86 Rust build failed ($LASTEXITCODE); continuing with x64 only." }
+        if ($installedTargets -match 'i686-pc-windows-msvc') {
+            $x86Target = 'i686-pc-windows-msvc'
+        } elseif (($installedTargets -match 'i686-pc-windows-gnu') -and (Get-Command i686-w64-mingw32-gcc -ErrorAction SilentlyContinue)) {
+            $x86Target = 'i686-pc-windows-gnu'
+        }
+
+        if ($x86Target) {
+            Write-Host "[Plugin 1] Building Rust core (release x86 via $x86Target) ..."
+            cargo build --release --target $x86Target
+            if ($LASTEXITCODE -ne 0) {
+                if ($RequireX86) { throw "x86 Rust build ($x86Target) failed ($LASTEXITCODE)" }
+                Write-Warning "[Plugin 1] Optional x86 Rust build failed ($LASTEXITCODE); continuing with x64 only."
+            }
+        } elseif ($RequireX86) {
+            throw "RequireX86 was specified, but no usable 32-bit Rust target (i686-pc-windows-msvc or i686-pc-windows-gnu + i686-w64-mingw32-gcc) was found."
         }
     } finally {
         Pop-Location
@@ -57,8 +70,12 @@ if ((-not $SkipRustBuild) -or (-not (Test-Path $destRustDll))) {
     }
 }
 
-$rust32Dll = Join-Path $rustDir "target\i686-pc-windows-gnu\release\enhanced_search_core.dll"
-if (Test-Path $rust32Dll) {
+$rust32Candidates = @(
+    (Join-Path $rustDir "target\i686-pc-windows-msvc\release\enhanced_search_core.dll"),
+    (Join-Path $rustDir "target\i686-pc-windows-gnu\release\enhanced_search_core.dll")
+)
+$rust32Dll = $rust32Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if ($rust32Dll) {
     New-Item -ItemType Directory -Force -Path (Join-Path $distWin "native\x86") | Out-Null
     Copy-Item -Force $rust32Dll (Join-Path $distWin "native\x86\enhanced_search_core.dll")
 }

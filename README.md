@@ -1,7 +1,9 @@
 # Enhanced Search for Word & WPS（Word / WPS 增强搜索插件）
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/Host-Microsoft%20Word%20%7C%20WPS%20Office-2563eb.svg)](#安装与使用--quick-install)
+[![CI](https://github.com/borisxxz/word-wps-enhanced-search/actions/workflows/ci.yml/badge.svg)](https://github.com/borisxxz/word-wps-enhanced-search/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/borisxxz/word-wps-enhanced-search?color=2563eb)](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest)
+[![Platform](https://img.shields.io/badge/Host-Word%20%7C%20WPS%20(x64%20%2B%20x86)-2563eb.svg)](#安装与使用--quick-install)
 [![Core](https://img.shields.io/badge/Core-Rust%20%2B%20WinForms%20(Zero%20Browser)-orange.svg)](#技术架构--architecture)
 
 一款免费开源、免登录、**零浏览器内核（无 WebView2 / Electron）** 的 **Microsoft Word & WPS 文字** 高性能增强搜索、正则替换与批量清洗插件。
@@ -10,10 +12,22 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ---
 
+## 界面预览 / Screenshots
+
+| 搜索替换（正则 + 中文宏 + 7 色高亮） | 批量多规则清洗 & 具体命中预演 |
+| :---: | :---: |
+| ![搜索替换主面板](docs/screenshots/01-search-replace.png) | ![批量清洗面板](docs/screenshots/02-batch-clean.png) |
+
+| 内置 67 条正则语法与复合实战速查表 | 正规 Windows GUI 安装向导（x64 + x86 通用） |
+| :---: | :---: |
+| ![正则语法速查表](docs/screenshots/03-regex-reference.png) | ![Windows GUI 安装向导](docs/screenshots/04-setup-wizard.png) |
+
+---
+
 ## 安装与使用 / Quick Install
 
-### Windows（Word + WPS 通用，推荐下载 GUI 安装包）
-1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest)（或国内镜像 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases)）下载最新版 **`WordEnhancedSearch-Setup-v1.1.0.exe`**（仅约 1.1 MB）。
+### Windows（Word + WPS 64/32 位通用，推荐下载 GUI 安装包）
+1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest)（或国内镜像 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases)）下载最新版 **`WordEnhancedSearch-Setup-v1.2.0.exe`**（内置 **x64 + x86** 双架构 Rust 原生核心，自动适配 64 位与 32 位 Word / WPS）。
 2. 双击运行图形化安装向导（**无需管理员权限**，自动检测本机 Word 与 WPS 并以无损方式写入 WPS `AddinsWL` 白名单，绝不影响其他插件）。
 3. 打开 Microsoft Word 或 WPS 文字，即可在顶部功能区看到 **「增强搜索 / Enhanced Search」** 选项卡。
 4. 如需卸载：直接在 Windows **「设置 → 应用 → 已安装的应用」** 中点击卸载，或重新运行安装程序选择卸载。
@@ -63,25 +77,28 @@ chmod +x installers/install-wps-js.sh installers/uninstall-wps-js.sh
 ## 从源码构建与测试 / Build from Source
 
 ### 前置依赖（Windows）
-- Rust 工具链（`stable-x86_64-pc-windows-gnu` 或 MSVC）
+- Rust 工具链（`x86_64-pc-windows-msvc` + `i686-pc-windows-msvc`，或 GNU 工具链；构建时自动探测并编译 32/64 位双架构核心）
 - Windows 自带 `.NET Framework 4.x` (`csc.exe`，无需额外安装 Visual Studio)
 - Node.js 18+（可选，用于运行 JS 核心单元测试）
 
 ### 编译插件与单文件 GUI 安装包
 ```powershell
-# 1. 编译 Rust 核心 + C# COM 插件 + WPS JSAPI 产物
+# 1. 编译 Rust 核心（x64 + x86 双架构）+ C# COM 插件 + WPS JSAPI 产物
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 2. 打包单文件图形化安装包（输出到 dist\WordEnhancedSearch-Setup-v1.1.0.exe）
+# 2. 验证 64 位与 32 位原生 FFI 加载
+powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1
+
+# 3. 打包单文件图形化安装包（输出到 dist\WordEnhancedSearch-Setup-v1.2.0.exe）
 powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
 ```
 
 ### 静默安装 / 卸载参数（适合批量部署）
 ```powershell
-WordEnhancedSearch-Setup-v1.1.0.exe --silent
-WordEnhancedSearch-Setup-v1.1.0.exe --silent --dir="D:\Tools\WordEnhancedSearch"
-WordEnhancedSearch-Setup-v1.1.0.exe --uninstall --silent
-WordEnhancedSearch-Setup-v1.1.0.exe --uninstall --silent --purge
+WordEnhancedSearch-Setup-v1.2.0.exe --silent
+WordEnhancedSearch-Setup-v1.2.0.exe --silent --dir="D:\Tools\WordEnhancedSearch"
+WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent
+WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 ```
 
 ### 运行测试

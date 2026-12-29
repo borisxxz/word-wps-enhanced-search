@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: Rust & JS Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run Rust core tests
+        working-directory: rust-core
+        run: cargo test --locked
+      - name: Run JS core tests
+        run: node --test tests/search-engine.test.js
+
+  windows-universal-build:
+    name: Windows Universal Build (x64 + x86) & Installer Smoke
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust-core
+      - name: Build universal plugin (x64 + x86 Rust + WinForms COM + WPS JS)
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          .\build.ps1 -RequireX86
+          .\tests\native-arch-smoke.ps1 -RequireX86
+      - name: Build standalone GUI Setup.exe
+        shell: pwsh
+        run: .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
+      - name: Verify silent install & clean uninstall
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "dist\WordEnhancedSearch-Setup-v*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Setup.exe not found" }
+          $tmpDir = Join-Path $env:TEMP "ci_es_install"
+          $p1 = Start-Process -FilePath $exe.FullName -ArgumentList "--silent","--dir=`"$tmpDir`"" -Wait -PassThru
+          if ($p1.ExitCode -ne 0) { throw "Silent install failed: $($p1.ExitCode)" }
+          foreach ($f in @("EnhancedSearchAddIn.dll","native\x64\enhanced_search_core.dll","native\x86\enhanced_search_core.dll","Uninstall.exe")) {
+            if (-not (Test-Path (Join-Path $tmpDir $f))) { throw "Missing installed file: $f" }
+          }
+          $p2 = Start-Process -FilePath $exe.FullName -ArgumentList "--uninstall","--silent","--dir=`"$tmpDir`"" -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "Silent uninstall failed: $($p2.ExitCode)" }
+          if (Test-Path $tmpDir) { throw "Install directory was not removed on uninstall" }
+      - name: Upload build artifact (preview)
+        uses: actions/upload-artifact@v4
+        with:
+          name: WordEnhancedSearch-Setup-Windows-Universal
+          path: dist/WordEnhancedSearch-Setup-v*.exe
+          retention-days: 7

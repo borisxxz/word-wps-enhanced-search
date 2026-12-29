@@ -1,0 +1,30 @@
+main:
+  push:
+    - docker:
+        image: rust:latest
+      stages:
+        - name: Rust 核心单元测试
+          script: cd rust-core && cargo test
+    - docker:
+        image: node:22-slim
+      stages:
+        - name: JS 引擎单元测试
+          script: node --test tests/search-engine.test.js
+  pull_request:
+    - docker:
+        image: rust:latest
+      stages:
+        - name: Rust 核心单元测试
+          script: cd rust-core && cargo test
+    - docker:
+        image: node:22-slim
+      stages:
+        - name: JS 引擎单元测试
+          script: node --test tests/search-engine.test.js
+    - stages:
+        - name: CNB 内置 AI 代码评审
+          image: cnbcool/code-review:latest
+          settings:
+            comment: true
+            max_comments: 10
+            fail_on_critical: false

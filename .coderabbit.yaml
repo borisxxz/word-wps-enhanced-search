@@ -1,0 +1,19 @@
+# CodeRabbit free-tier review configuration (Chinese, no auto-merge)
+language: zh-CN
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+  path_filters:
+    - "!docs/screenshots/**"
+    - "!rust-core/Cargo.lock"
+chat:
+  auto_reply: true
