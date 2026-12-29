@@ -1,0 +1,3650 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace EnhancedSearchAddIn
+{
+    internal static class UiDpi
+    {
+        [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+        [DllImport("gdi32.dll")] private static extern int GetDeviceCaps(IntPtr hdc, int nIndex);
+        [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern int GetSystemMetrics(int nIndex);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+        private const int EM_SETCUEBANNER = 0x1501;
+
+        public static float GetSystemScale()
+        {
+            try
+            {
+                IntPtr dc = GetDC(IntPtr.Zero);
+                if (dc != IntPtr.Zero)
+                {
+                    int dpi = GetDeviceCaps(dc, 88);
+                    ReleaseDC(IntPtr.Zero, dc);
+                    if (dpi >= 96 && dpi <= 384) return dpi / 96f;
+                }
+            }
+            catch { }
+            return 1f;
+        }
+
+        public static float GetControlScale(Control ctrl)
+        {
+            try
+            {
+                if (ctrl != null && ctrl.IsHandleCreated)
+                {
+                    uint dpi = GetDpiForWindow(ctrl.Handle);
+                    if (dpi >= 96 && dpi <= 384) return dpi / 96f;
+                }
+            }
+            catch { }
+            return GetSystemScale();
+        }
+
+        public static int GetPhysicalScreenWidth()
+        {
+            try
+            {
+                int w = GetSystemMetrics(0);
+                if (w > 0) return w;
+            }
+            catch { }
+            return Screen.PrimaryScreen.Bounds.Width;
+        }
+
+        public static int RecommendedPaneWidthPx(int dip96)
+        {
+            float sc = GetSystemScale();
+            int desired = (int)Math.Round(dip96 * sc);
+            int maxW = Math.Max(dip96, (int)(GetPhysicalScreenWidth() * 0.42));
+            return Math.Min(desired, maxW);
+        }
+
+        public static void SetCueBanner(TextBox tb, string text)
+        {
+            if (tb == null || tb.Multiline) return;
+            Action apply = () =>
+            {
+                try
+                {
+                    if (!tb.IsDisposed && tb.IsHandleCreated)
+                        SendMessage(tb.Handle, EM_SETCUEBANNER, (IntPtr)1, text ?? "");
+                }
+                catch { }
+            };
+            if (tb.IsHandleCreated) apply();
+            else tb.HandleCreated += (s, e) => apply();
+        }
+    }
+
+    [ComVisible(true)]
+    [Guid("A1E45D10-6C2B-4B9E-9A11-5E80D2010002")]
+    [ProgId("EnhancedSearchAddIn.TaskPaneControl")]
+    [ClassInterface(ClassInterfaceType.AutoDual)]
+    public class SearchPaneControl : UserControl
+    {
+        private WordSearchAdapter _adapter;
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 32 * 1024 * 1024 };
+        private readonly float _scale;
+        private int _lineH;
+        private bool _isZh = true;
+        private bool _bindingUi;
+        private bool _hasTempHighlights;
+        private int _currentPage;
+        private int _historyCursor = -1;
+
+        private readonly List<Dictionary<string, object>> _matches = new List<Dictionary<string, object>>();
+        private readonly List<Dictionary<string, object>> _savedPatterns = new List<Dictionary<string, object>>();
+        private List<Dictionary<string, object>> _batchProfiles = new List<Dictionary<string, object>>();
+        private readonly List<string> _searchHistory = new List<string>();
+        private readonly List<Dictionary<string, object>> _templateDefs = new List<Dictionary<string, object>>();
+        private readonly List<Label> _wrapLabels = new List<Label>();
+        private readonly List<Image> _ownedImages = new List<Image>();
+
+        // Cached disposable GDI resources (zero GDI leaks!)
+        private readonly Font _fontBase;
+        private readonly Font _fontBold;
+        private readonly Font _fontTitle;
+        private readonly Font _fontCardTitle;
+        private readonly Font _fontSmall;
+        private readonly Font _fontSmallBold;
+        private readonly Font _fontMono;
+        private readonly Font _fontMonoSmall;
+        private readonly ToolTip _toolTip;
+        private readonly System.Windows.Forms.Timer _valTimer;
+        private ImageList _rowImgList;
+        private readonly SolidBrush _brCardBg;
+        private readonly SolidBrush _brZebraBg;
+        private readonly SolidBrush _brSelBg;
+        private readonly SolidBrush _brHdrBg;
+        private readonly SolidBrush _brMatchPill;
+        private readonly SolidBrush _brNewPill;
+        private readonly Pen _penBorder;
+        private ImageList _batchImgList;
+        private ImageList _regexImgList;
+
+        // Theme palette (WCAG AA compliant)
+        private static readonly Color ColBg = Color.FromArgb(243, 246, 250);
+        private static readonly Color ColCard = Color.White;
+        private static readonly Color ColBorder = Color.FromArgb(221, 228, 238);
+        private static readonly Color ColText = Color.FromArgb(15, 23, 42);
+        private static readonly Color ColMuted = Color.FromArgb(71, 85, 105);
+        private static readonly Color ColBlue = Color.FromArgb(37, 99, 235);
+        private static readonly Color ColBlueBg = Color.FromArgb(239, 246, 255);
+        private static readonly Color ColBlueBorder = Color.FromArgb(191, 219, 254);
+        private static readonly Color ColDanger = Color.FromArgb(220, 38, 38);
+        private static readonly Color ColDangerBg = Color.FromArgb(254, 242, 242);
+        private static readonly Color ColDangerBorder = Color.FromArgb(252, 165, 165);
+        private static readonly Color ColPillBg = Color.FromArgb(254, 240, 138);
+        private static readonly Color ColPillText = Color.FromArgb(120, 53, 15);
+        private static readonly Color ColNewPillBg = Color.FromArgb(209, 250, 229);
+        private static readonly Color ColNewPillText = Color.FromArgb(6, 95, 70);
+
+        private const string DefaultBatchNameZh = "公文标点与空格规范";
+        private const string DefaultBatchNameEn = "Punctuation & Space Cleanup";
+        private const string DefaultBatchRulesZh = "# 合并连续空格（保留单个半角空格）\r\n[ \\t\\u{3000}]{2,} =>  \r\n# 英文圆括号转中文括号\r\n\\(([^()]+)\\) => （$1）";
+        private const string DefaultBatchRulesEn = "# Collapse consecutive spaces into one space\r\n[ \\t\\u{3000}]{2,} =>  \r\n# Replace straight parentheses with full-width\r\n\\(([^()]+)\\) => （$1）";
+
+        // Selectable highlight colors: { apiKey, labelZh, labelEn } + matching swatch RGB
+        private static readonly string[,] HlColorDefs = {
+            { "yellow",    "黄色", "Yellow" },
+            { "green",     "浅绿", "Green" },
+            { "turquoise", "青色", "Turquoise" },
+            { "pink",      "粉红", "Pink" },
+            { "blue",      "蓝色", "Blue" },
+            { "red",       "红色", "Red" },
+            { "gray",      "浅灰", "Gray" }
+        };
+        private static readonly Color[] HlSwatchColors = {
+            Color.FromArgb(250, 204, 21),
+            Color.FromArgb(74, 222, 128),
+            Color.FromArgb(34, 211, 238),
+            Color.FromArgb(244, 114, 182),
+            Color.FromArgb(96, 165, 250),
+            Color.FromArgb(248, 113, 113),
+            Color.FromArgb(148, 163, 184)
+        };
+
+        // Regex syntax reference entries: { catKey, token, descZh, descEn, exZh, exEn }
+        private static readonly string[,] RegexRefItems = {
+            // Chars
+            { "chars", ".",        "任意单个字符（不含换行）",             "Any single character (except newline)",    "a.c → abc / a1c",           "a.c → abc / a1c" },
+            { "chars", @"\d",      "任意单个数字 0-9",                    "Any digit 0-9",                            @"\d{4} → 2026",             @"\d{4} → 2026" },
+            { "chars", @"\D",      "任意非数字字符",                      "Any non-digit character",                  @"\D+ → 人民币",             @"\D+ → USD" },
+            { "chars", @"\w",      "字母、数字或下划线",                  "Word char (letter, digit, _)",             @"\w+ → item_01",            @"\w+ → item_01" },
+            { "chars", @"\W",      "非字母/数字/下划线字符",              "Any non-word character",                   @"\W+ → ，、",               @"\W+ → , !" },
+            { "chars", @"\s",      "空白字符（空格/制表符/换行）",        "Whitespace (space, tab, newline)",         @"\s+ → 多个空格",            @"\s+ → spaces" },
+            { "chars", @"\S",      "任意非空白字符",                      "Any non-whitespace char",                  @"\S+ → 连续非空词",          @"\S+ → non-space" },
+            { "chars", "[abc]",    "字符集合：匹配括号内任意一字",        "Char set: any char inside [...]",          "[甲乙丙]方 → 甲方",          "[abc]1 → a1 / b1" },
+            { "chars", "[^abc]",   "排除集合：匹配除括号内以外的字符",    "Negated set: any char NOT in [...]",       @"[^0-9]+ → 非数字",          @"[^0-9]+ → non-digits" },
+            { "chars", "[a-z]",    "范围集合：小写英文字母 a 到 z",       "Range: lowercase a to z",                  "[a-z]+ → draft",            "[a-z]+ → draft" },
+            { "chars", "[A-Za-z]", "所有英文字母（不区分大小写）",        "Any ASCII letter A-Z or a-z",              "[A-Za-z]+ → Word",          "[A-Za-z]+ → Word" },
+            { "chars", @"\.",      @"反斜杠转义特殊符号（如 \. \( \$）", @"Escape special char (\. \( \$)",         @"3\.14 → 字面 3.14",         @"3\.14 → literal 3.14" },
+            { "chars", @"\t",      "制表符 Tab",                          "Tab character",                            @"\t+ → 连续 Tab",            @"\t+ → tabs" },
+            { "chars", @"\u3000",  "中文全角空格",                        "Full-width ideographic space",             @"[\t \u3000]{2,}",          @"[\t \u3000]{2,}" },
+            // Quantifiers
+            { "quant", "*",        "重复前一项 0 次或多次（贪婪）",       "0 or more times (greedy)",                 "ab* → a / ab / abbb",       "ab* → a / ab / abbb" },
+            { "quant", "+",        "重复前一项 1 次或多次（至少1次）",    "1 or more times (greedy)",                 @"\d+ → 1 / 2026",           @"\d+ → 1 / 2026" },
+            { "quant", "?",        "前一项可选（0 次或 1 次）",           "Optional: 0 or 1 time",                    "https? → http / https",     "colou?r → color / colour" },
+            { "quant", "{n}",      "恰好重复 n 次",                       "Exactly n times",                          @"\d{4} → 2026",             @"\d{4} → 2026" },
+            { "quant", "{n,}",     "至少重复 n 次",                       "At least n times",                         @"\d{3,} → 100 / 10000",     @"\d{3,} → 100 / 10000" },
+            { "quant", "{n,m}",    "重复 n 到 m 次之间",                  "Between n and m times",                    @"\d{2,4} → 12 / 2026",      @"\d{2,4} → 12 / 2026" },
+            { "quant", "*?",       "非贪婪（最短匹配）0 次或多次",        "Lazy (shortest) 0 or more",                "（.*?） → 逐对括号",          "\\(.*?\\) → each pair" },
+            { "quant", "+?",       "非贪婪（最短匹配）1 次或多次",        "Lazy (shortest) 1 or more",                "“[^”]+?” → 单个引号",        "\"[^\"]+?\" → each quote" },
+            // Anchors
+            { "anchor", "^",       "段落或行开头位置",                    "Start of line / paragraph",                "^第.+条 → 段首条款",         "^Chapter → line start" },
+            { "anchor", "$",       "段落或行结尾位置",                    "End of line / paragraph",                  "。$ → 句号结尾",             "\\.$ → ends with dot" },
+            { "anchor", @"\b",     "英文单词边界（不误命中子串）",        "Word boundary (whole word)",               @"\bAI\b → 不匹配 said",      @"\bAI\b → skips said" },
+            { "anchor", @"\B",     "非单词边界（词内部位置）",            "Non-word boundary",                        @"\Bing\b → 词尾 ing",        @"\Bing\b → ending ing" },
+            // Groups & Lookaround
+            { "group", "(abc)",    "捕获分组（替换时用 $1 / $2 引用）",   "Capturing group (use $1/$2 in replace)",   @"(\d{4})-(\d{2})",          @"(\d{4})-(\d{2})" },
+            { "group", "(?:abc)",  "非捕获分组（仅分组不占 $1 编号）",    "Non-capturing group (no $1 slot)",         "(?:甲方|乙方)签署",          "(?:Mr|Ms)\\. Smith" },
+            { "group", "a|b",      "逻辑“或”：匹配左侧或右侧任一表达式",  "Alternation: match left OR right",         "甲方|乙方|丙方",             "draft|final|review" },
+            { "group", @"\1",      "反向引用第 1 组（查重复字词）",       "Backreference to group 1 (duplicates)",    @"(\w+)\s+\1 → the the",     @"(\w+)\s+\1 → the the" },
+            { "group", "(?=...)",  "正向先行断言：后面紧跟但不包含结果",  "Positive lookahead (followed by)",         @"\d+(?=元) → 仅数字",        @"\d+(?= USD) → digits" },
+            { "group", "(?!...)",  "负向先行断言：后面不能紧跟某内容",    "Negative lookahead (NOT followed by)",     @"合同(?!草案)",              @"draft(?!-v2)" },
+            { "group", "(?<=...)", "正向后行断言：前面紧跟但不包含结果",  "Positive lookbehind (preceded by)",        @"(?<=第)\d+(?=条)",          @"(?<=\$)\d+" },
+            { "group", "(?<!...)", "负向后行断言：前面不能紧跟某内容",    "Negative lookbehind (NOT preceded by)",    @"(?<!不)同意",               @"(?<!un)able" },
+            { "group", @"\K",      "重置命中起点：仅选中 \\K 右侧内容",   "Reset match start (keep right of \\K)",    @"日期：\K\date",             @"Date: \K\date" },
+            // Built-in Macros
+            { "macro", @"\zh",     "内置宏：中文汉字（含扩展区）",        "Macro: Chinese Han characters",            @"\zh{2,4} → 中文词",         @"\zh{2,4} → Han word" },
+            { "macro", @"\punc",   "内置宏：中文全角标点符号",            "Macro: Chinese punctuation",               @"\punc+ → ，。；",           @"\punc+ → CJK punct" },
+            { "macro", @"\num",    "内置宏：整数、小数与百分比",          "Macro: integer, decimal & percent",        @"\num → 12.5% / 300",       @"\num → 12.5% / 300" },
+            { "macro", @"\money",  "内置宏：中英文金额（支持万/千分位）", "Macro: currency amounts",                  @"\money → ¥120,000",        @"\money → $12,500.00" },
+            { "macro", @"\date",   "内置宏：中英文常见日期格式",          "Macro: common date formats",               @"\date → 2026年12月28日",    @"\date → 2026-12-28" },
+            { "macro", @"\phone",  "内置宏：中国大陆 11 位手机号",        "Macro: mobile phone numbers",              @"\phone → 13800138000",     @"\phone → 13800138000" },
+            { "macro", @"\email",  "内置宏：电子邮箱地址",                "Macro: email addresses",                   @"\email → a@demo.com",      @"\email → a@demo.com" },
+            { "macro", @"\url",    "内置宏：HTTP / HTTPS 网址",           "Macro: HTTP / HTTPS URLs",                 @"\url → https://...",       @"\url → https://..." },
+            { "macro", @"\bracket","内置宏：成对中英文括号及内容",        "Macro: paired brackets & content",         @"\bracket → （附注）",       @"\bracket → (note)" },
+            { "macro", @"\clause", "内置宏：法规/合同条款号",             "Macro: legal clause numbers",              @"\clause → 第十二条",        @"\clause → Clause 12" },
+            // Replacement directives
+            { "replace", "$0",      "替换指令：当前完整命中文本",         "Replace: entire matched text",             "【$0】 → 加方括号",          "[$0] → wrap match" },
+            { "replace", "$1",      "替换指令：第 1 个括号捕获分组",      "Replace: capture group #1 ($1..$99)",      "（$1） → 换中文括号",         "($1) → wrap group 1" },
+            { "replace", "$U1",     "替换指令：第 1 组转为全大写",        "Replace: group #1 to UPPERCASE",           "$U1 → HELLO",               "$U1 → HELLO" },
+            { "replace", "$L1",     "替换指令：第 1 组转为全小写",        "Replace: group #1 to lowercase",           "$L1 → hello",               "$L1 → hello" },
+            { "replace", "$T1",     "替换指令：第 1 组英文首字母大写",    "Replace: group #1 to Title Case",          "$T1 → Hello World",         "$T1 → Hello World" },
+            { "replace", "$i",      "替换指令：自动递增序号 1, 2, 3...",  "Replace: auto counter 1, 2, 3...",         "$i. $0 → 1. 条目",           "$i. $0 → 1. Item" },
+            { "replace", "$i(10,5)","替换指令：自定义起始值与步长序号",   "Replace: counter(start, step)",            "#$i(10,5) → #10, #15",      "#$i(10,5) → #10, #15" },
+            { "replace", "$h(0)",   "替换指令：全角字符转为半角",         "Replace: full-width to half-width",        "$h(0) → １２３→123",         "$h(0) → ＡＢ→AB" },
+            { "replace", "$f(0)",   "替换指令：半角字符转为全角",         "Replace: half-width to full-width",        "$f(0) → 123→１２３",         "$f(0) → AB→ＡＢ" },
+            { "replace", "$y2z(0)", "替换指令：英文标点转中文标点",       "Replace: ASCII punct to CJK punct",        "$y2z(0) → ,→，",             "$y2z(0) → (a)→（a）" },
+            { "replace", "$z2y(0)", "替换指令：中文标点转英文标点",       "Replace: CJK punct to ASCII punct",        "$z2y(0) → ，→,",             "$z2y(0) → （a）→(a)" },
+            { "replace", "$c2n(1)", "替换指令：中文数字转阿拉伯数字",     "Replace: Chinese numerals to digits",      "第$c2n(1)条 → 第12条",       "$c2n(1) → 12" }
+        };
+
+        // Composite practical recipes: { tokZh, tokEn, descZh, descEn, exZh, exEn }
+        private static readonly string[,] RegexComboItems = {
+            { "^开头词.*$",            "^Prefix.*$",            "复合：段首以指定词开头，到整行/整段结束",      "Combo: starts at line head to line end",       "^ 锚定段首 + .*$ 到段尾",            "^ start + .*$ to end" },
+            { @"^\s*开头词.*$",        @"^\s*Prefix.*$",        "复合：兼容段首缩进空格，指定词开头至段尾",     "Combo: optional indent + prefix to end",       @"\s* 忽略段首空格/Tab",              @"\s* skips leading spaces" },
+            { "^开头词.*?结尾字",       "^Prefix.*?End",         "复合：段首指定词开头，到首个目标字结尾(含该字)","Combo: prefix to first stop word (inclusive)", "*? 非贪婪遇到首个目标字即停",         "*? stops at first match" },
+            { "^开头词.*?(?:结尾字|$)", "^Prefix.*?(?:End|$)",   "复合：有目标字到该字结尾，无则到整段结束",     "Combo: stop word OR line end fallback",        "(?:a|b) 打包“或”条件，兜底到 $",      "(?:a|b) groups OR fallback to $" },
+            { "^开头词.*?(?:[。；;]|$)","^Prefix.*?(?:[.;]|$)",  "复合：遇多种候选标点之一或段尾即止",           "Combo: stop at any listed punct OR end",       "[。；;] 方括号内任选一字",            "[.;] matches any listed char" },
+            { "^开头词.*?(?=结尾字)",   "^Prefix.*?(?=End)",     "复合：到目标字前停止，不含结尾字本身",         "Combo: up to stop word (exclusive)",           "(?=...) 正向先行：只看不吃",          "(?=...) lookahead excludes end" },
+            { "开头词.*?(?:结尾字|$)",  "Prefix.*?(?:End|$)",    "复合：段内任意位置某词开头至目标字或段尾",     "Combo: anywhere in line to stop OR end",       "去掉 ^ 不限段首位置",                 "Omit ^ to match mid-line" },
+            { "（.*?）",               @"\(.*?\)",              "复合：逐对提取括号内容（避免跨括号吞并）",     "Combo: match each parenthesized pair",         "*? 防贪婪跨多对括号",                 "*? prevents merging pairs" },
+            { @"(?<=第)\d+(?=条)",     @"(?<=Section )\d+",     "复合：前后夹击提取中间数字（不含前后字）",     "Combo: extract value between markers",         "仅命中“第12条”中的 12",               "Extracts 12 from Section 12" },
+            { "^.{0,15}关键词.*$",     "^.{0,15}keyword.*$",    "复合：开头 15 字内含关键词的整段",             "Combo: full line if keyword near start",       ".{0,15} 限制前文长度",                ".{0,15} bounds prefix length" }
+        };
+
+        // Header & Navigation
+        private Label _lblTitle, _lblStatus;
+        private Button _btnLang, _btnOpenLog;
+        private Button[] _navBtns;
+        private Panel[] _navIndicators;
+        private Panel[] _pages;
+
+        // Contextual ? help buttons (topicKey -> Button)
+        private readonly Dictionary<string, Button> _ctxHelpBtns = new Dictionary<string, Button>();
+
+        // Page 0: Search & Replace
+        private SplitContainer _splitSearch;
+        private ComboBox _cboMode, _cboTemplates, _cboSaved, _cboFuzzyDist, _cboHlColor;
+        private TextBox _txtQuery, _txtReplace;
+        private Label _lblQueryHint, _lblQueryPlaceholder, _lblFuzzyDist, _lblEmptyResults;
+        private FlowLayoutPanel _pnlQuickExamples;
+        private Button _btnToggleMacros, _btnOpenRegexRef, _btnToggleOpts, _btnToggleFmt, _btnDelSaved, _btnResetFmt;
+        private Button _btnSearch, _btnHl, _btnClrHl, _btnRepOne, _btnRepAll, _btnPrev, _btnNext, _btnSaveFav;
+        private Panel _pnlMacros, _pnlOptions, _pnlFormat;
+        private CheckBox _chkIgnoreCase, _chkMultiline, _chkSelectionOnly, _chkFullHalf, _chkPuncSpace, _chkScTc;
+        private CheckBox _chkScopeBody, _chkScopeTables, _chkScopeHeaders, _chkScopeTextBoxes, _chkScopeFootnotes;
+        private CheckBox _chkEnableFormat;
+        private ComboBox _cboFmtBold, _cboFmtItalic, _cboFmtUnderline, _cboFmtHl;
+        private TextBox _txtFmtColor, _txtFmtStyle, _txtFmtFont, _txtFmtMinSz, _txtFmtMaxSz;
+        private ListView _lvResults;
+        private Label _lblCount;
+
+        // Page 1: Batch Clean (concrete match preview ListView!)
+        private ComboBox _cboProfiles;
+        private TextBox _txtProfileName, _txtBatchRules;
+        private Label _lblBatchReportHdr, _lblBatchSummaryLine, _lblBatchEmpty;
+        private ListView _lvBatchPreview;
+        private Button _btnRunBatch;
+        private readonly List<Dictionary<string, object>> _batchPreviewItems = new List<Dictionary<string, object>>();
+        private bool _batchSummaryIsDefault = true;
+
+        // Page 2: Extract & Annotate
+        private CheckBox _chkDedupe, _chkWithLoc;
+        private Label _lblExtractHdr;
+        private TextBox _txtExtractPreview, _txtComment;
+        private ComboBox _cboAnnoHlColor;
+        private Button _btnAnnoComment, _btnAnnoHl;
+
+        // Page 3: Regex Syntax Reference Table
+        private TextBox _txtRegexFilter;
+        private ListView _lvRegexRef;
+        private Button _btnInsertRegexQuery, _btnInsertRegexReplace;
+        private readonly List<Button> _regexCatBtns = new List<Button>();
+        private string _activeRegexCat = "all";
+
+        private readonly List<Button> _macroButtons = new List<Button>();
+
+        private static readonly string[,] MacroItems = {
+            { @"\zh",      "中文汉字（含扩展区）",             "Chinese Han characters" },
+            { @"\punc",    "中文全角标点符号",                 "Chinese punctuation marks" },
+            { @"\date",    "中英文常见日期 (2026-12-28)",      "Common dates (YYYY-MM-DD)" },
+            { @"\money",   "中英文金额 (¥10000 / 50000元)",    "Currency amounts (¥ / $ / CNY)" },
+            { @"\phone",   "中国大陆手机号",                   "Mobile phone numbers" },
+            { @"\email",   "电子邮箱地址",                     "Email addresses" },
+            { @"\num",     "整数 / 小数 / 百分比",             "Numbers / decimals / percents" },
+            { @"\bracket", "成对中英文括号及内容",             "Paired brackets & content" },
+            { @"\url",     "HTTP / HTTPS 网址链接",            "HTTP / HTTPS URLs" },
+            { @"\clause",  "法规条款号 (第十二条 / 第三款)",    "Legal clause numbers" },
+            { @"\K",       "丢弃此前匹配（仅命中 \\K 右侧）",   "Reset match start (match right of \\K)" },
+            { @"\s+",      "连续空白字符",                     "Whitespace runs" }
+        };
+
+        public SearchPaneControl()
+        {
+            AutoScaleMode = AutoScaleMode.None;
+            _scale = UiDpi.GetSystemScale();
+            Dock = DockStyle.Fill;
+
+            _fontBase = new Font("Microsoft YaHei UI", 9.0F, FontStyle.Regular);
+            _fontBold = new Font("Microsoft YaHei UI", 9.0F, FontStyle.Bold);
+            _fontTitle = new Font("Microsoft YaHei UI", 10.4F, FontStyle.Bold);
+            _fontCardTitle = new Font("Microsoft YaHei UI", 9.2F, FontStyle.Bold);
+            _fontSmall = new Font("Microsoft YaHei UI", 8.3F, FontStyle.Regular);
+            _fontSmallBold = new Font("Microsoft YaHei UI", 8.3F, FontStyle.Bold);
+            _fontMono = new Font("Consolas", 9.2F, FontStyle.Regular);
+            _fontMonoSmall = new Font("Consolas", 8.6F, FontStyle.Regular);
+
+            _brCardBg = new SolidBrush(ColCard);
+            _brZebraBg = new SolidBrush(Color.FromArgb(249, 251, 254));
+            _brSelBg = new SolidBrush(ColBlueBg);
+            _brHdrBg = new SolidBrush(Color.FromArgb(248, 250, 252));
+            _brMatchPill = new SolidBrush(ColPillBg);
+            _brNewPill = new SolidBrush(ColNewPillBg);
+            _penBorder = new Pen(ColBorder, 1);
+
+            _toolTip = new ToolTip { InitialDelay = 350, AutoPopDelay = 8000, ReshowDelay = 120, ShowAlways = true };
+            _valTimer = new System.Windows.Forms.Timer { Interval = 150 };
+            _valTimer.Tick += (s, e) => { _valTimer.Stop(); ValidateQueryLive(); };
+
+            Font = _fontBase;
+            BackColor = ColBg;
+            ForeColor = ColText;
+            _lineH = Math.Max(S(18), TextRenderer.MeasureText("中文Ag", _fontBase).Height);
+
+            BuildUI();
+            InitDefaults();
+            UpdateModeControls();
+            RebuildQuickExamples();
+            UpdateToolTips();
+            SelectPage(0);
+            SizeChanged += (s, e) => UpdateWrapLabelWidths();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try { _valTimer.Stop(); _valTimer.Dispose(); } catch { }
+                try { _toolTip.Dispose(); } catch { }
+                try { if (_rowImgList != null) _rowImgList.Dispose(); } catch { }
+                try { if (_batchImgList != null) _batchImgList.Dispose(); } catch { }
+                try { if (_regexImgList != null) _regexImgList.Dispose(); } catch { }
+                foreach (var img in _ownedImages) { try { img.Dispose(); } catch { } }
+                _ownedImages.Clear();
+                try { _fontBase.Dispose(); } catch { }
+                try { _fontBold.Dispose(); } catch { }
+                try { _fontTitle.Dispose(); } catch { }
+                try { _fontCardTitle.Dispose(); } catch { }
+                try { _fontSmall.Dispose(); } catch { }
+                try { _fontSmallBold.Dispose(); } catch { }
+                try { _fontMono.Dispose(); } catch { }
+                try { _fontMonoSmall.Dispose(); } catch { }
+                try { _brCardBg.Dispose(); } catch { }
+                try { _brZebraBg.Dispose(); } catch { }
+                try { _brSelBg.Dispose(); } catch { }
+                try { _brHdrBg.Dispose(); } catch { }
+                try { _brMatchPill.Dispose(); } catch { }
+                try { _brNewPill.Dispose(); } catch { }
+                try { _penBorder.Dispose(); } catch { }
+            }
+            base.Dispose(disposing);
+        }
+
+        private int S(int px96) { return Math.Max(1, (int)Math.Round(px96 * _scale)); }
+        private int S0(int px96) { return (int)Math.Round(px96 * _scale); }
+        private Padding SP(int all) { int v = S0(all); return new Padding(v); }
+        private Padding SP(int l, int t, int r, int b) { return new Padding(S0(l), S0(t), S0(r), S0(b)); }
+
+        private void ApplyBtnIcon(Button btn, string kind, Color color)
+        {
+            try
+            {
+                int sz = Math.Max(14, S(14));
+                var bmp = RibbonIcons.CreateButtonIcon(kind, sz, color);
+                _ownedImages.Add(bmp);
+                btn.Image = bmp;
+                btn.ImageAlign = ContentAlignment.MiddleCenter;
+                btn.TextAlign = ContentAlignment.MiddleCenter;
+                btn.TextImageRelation = TextImageRelation.ImageBeforeText;
+            }
+            catch { }
+        }
+
+        private void UpdateWrapLabelWidths()
+        {
+            int maxW = Math.Max(S(180), ClientSize.Width - S(58));
+            foreach (var lbl in _wrapLabels)
+            {
+                if (lbl != null && !lbl.IsDisposed) lbl.MaximumSize = new Size(maxW, 0);
+            }
+            ResizeResultColumns();
+            ResizeBatchPreviewColumns();
+            ResizeRegexRefColumns();
+        }
+
+        private void ResizeBatchPreviewColumns()
+        {
+            if (_lvBatchPreview == null || _lvBatchPreview.IsDisposed || _lvBatchPreview.Columns.Count < 3) return;
+            int avail = _lvBatchPreview.ClientSize.Width;
+            if (avail <= S(140)) return;
+            int c0 = Math.Min(S(44), Math.Max(S(36), avail / 9));
+            int c1 = Math.Min(S(86), Math.Max(S(64), avail / 4));
+            int c2 = Math.Max(S(110), avail - c0 - c1 - S(12));
+            if (_lvBatchPreview.Columns[0].Width != c0) _lvBatchPreview.Columns[0].Width = c0;
+            if (_lvBatchPreview.Columns[1].Width != c1) _lvBatchPreview.Columns[1].Width = c1;
+            if (_lvBatchPreview.Columns[2].Width != c2) _lvBatchPreview.Columns[2].Width = c2;
+            if (_lblBatchEmpty != null && !_lblBatchEmpty.IsDisposed)
+            {
+                int topOff = _lineH + S(16);
+                _lblBatchEmpty.SetBounds(S(8), topOff, Math.Max(S(120), avail - S(16)), Math.Max(S(50), _lvBatchPreview.ClientSize.Height - topOff - S(8)));
+            }
+        }
+
+        private void ResizeRegexRefColumns()
+        {
+            if (_lvRegexRef == null || _lvRegexRef.IsDisposed || _lvRegexRef.Columns.Count < 3) return;
+            int avail = _lvRegexRef.ClientSize.Width;
+            if (avail <= S(160)) return;
+            int c0 = Math.Min(S(82), Math.Max(S(68), avail / 5));
+            int c2 = Math.Min(S(145), Math.Max(S(105), avail / 3));
+            int c1 = Math.Max(S(110), avail - c0 - c2 - S(14));
+            if (_lvRegexRef.Columns[0].Width != c0) _lvRegexRef.Columns[0].Width = c0;
+            if (_lvRegexRef.Columns[1].Width != c1) _lvRegexRef.Columns[1].Width = c1;
+            if (_lvRegexRef.Columns[2].Width != c2) _lvRegexRef.Columns[2].Width = c2;
+        }
+
+        private void ResizeResultColumns()
+        {
+            if (_lvResults == null || _lvResults.IsDisposed || _lvResults.Columns.Count < 3) return;
+            int avail = _lvResults.ClientSize.Width;
+            if (avail <= S(140)) return;
+            int c0 = Math.Min(S(86), Math.Max(S(64), avail / 4));
+            int c1 = Math.Min(S(46), Math.Max(S(38), avail / 8));
+            int c2 = Math.Max(S(90), avail - c0 - c1 - S(12));
+            if (_lvResults.Columns[0].Width != c0) _lvResults.Columns[0].Width = c0;
+            if (_lvResults.Columns[1].Width != c1) _lvResults.Columns[1].Width = c1;
+            if (_lvResults.Columns[2].Width != c2) _lvResults.Columns[2].Width = c2;
+            if (_lblEmptyResults != null && !_lblEmptyResults.IsDisposed)
+            {
+                int topOff = _lineH + S(18);
+                _lblEmptyResults.SetBounds(S(8), topOff, Math.Max(S(120), avail - S(16)), Math.Max(S(64), _lvResults.ClientSize.Height - topOff - S(12)));
+            }
+        }
+
+        public void AttachAdapter(WordSearchAdapter adapter)
+        {
+            _adapter = adapter;
+            LoadPersistedData();
+        }
+
+        public void SwitchToTab(int idx)
+        {
+            if (idx < 0 || _pages == null || idx >= _pages.Length) return;
+            if (InvokeRequired) BeginInvoke(new Action(() => SelectPage(idx)));
+            else SelectPage(idx);
+        }
+
+        public void FocusSearchInput()
+        {
+            SwitchToTab(0);
+            if (_adapter != null && _cboMode != null && _cboMode.SelectedIndex != 3)
+            {
+                try
+                {
+                    var r = _adapter.HandleRpc("doc.getSelectionText", null) as Dictionary<string, object>;
+                    string sel = (r != null && r.ContainsKey("text") && r["text"] != null) ? Convert.ToString(r["text"]).Trim() : "";
+                    if (!string.IsNullOrEmpty(sel) && sel.Length <= 100 && sel.IndexOf('\r') < 0 && sel.IndexOf('\n') < 0 && sel.IndexOf('\v') < 0)
+                    {
+                        _txtQuery.Text = sel;
+                    }
+                }
+                catch { }
+            }
+            if (_txtQuery != null && _txtQuery.Enabled)
+            {
+                _txtQuery.Focus();
+                _txtQuery.SelectAll();
+            }
+        }
+
+        private Button MakeFeatureHelpBtn(string topicKey)
+        {
+            var b = new Button
+            {
+                Text = "?",
+                Width = S(20),
+                Height = Math.Max(S(20), _lineH + S(1)),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = ColBlueBg,
+                ForeColor = ColBlue,
+                Font = _fontSmallBold,
+                UseMnemonic = false,
+                Cursor = Cursors.Hand,
+                Dock = DockStyle.None,
+                Anchor = AnchorStyles.Right,
+                Margin = SP(4, 0, 0, 0),
+                Padding = Padding.Empty,
+                AccessibleName = "Feature Help"
+            };
+            b.FlatAppearance.BorderSize = 1;
+            b.FlatAppearance.BorderColor = ColBlueBorder;
+            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(219, 234, 254);
+            b.Click += (s, e) => ShowFeatureHelp(topicKey);
+            _ctxHelpBtns[topicKey] = b;
+            return b;
+        }
+
+        private string GetFeatureHelpTooltip(string topicKey)
+        {
+            switch (topicKey)
+            {
+                case "mode": return _isZh ? "查看 4 种搜索模式的用法说明（点击展开）" : "How the 4 search modes work (click for details)";
+                case "replace": return _isZh ? "查看高级保格式替换指令（$1 / $U1 / $i / $c2n 等）" : "Replacement directives ($1, $U1, $i, $c2n, etc.)";
+                case "highlight": return _isZh ? "查看高亮颜色选择与无损清除说明" : "About selectable temporary highlight colors & lossless clear";
+                case "format": return _isZh ? "查看格式条件过滤与“仅按格式”用法" : "How to filter by bold, color, style, font & size";
+                case "batch": return _isZh ? "查看多规则批量清洗语法与预演说明" : "Batch rule syntax, concrete preview & single-step Ctrl+Z";
+                case "annotate": return _isZh ? "查看批量永久标注与批注用法" : "About permanent batch annotations & Word comments";
+                default: return _isZh ? "查看当前功能说明" : "Feature help";
+            }
+        }
+
+        private void ShowFeatureHelp(string topicKey)
+        {
+            string title, body;
+            switch (topicKey)
+            {
+                case "mode":
+                    title = _isZh ? "功能指南 — 搜索模式与复合用法" : "Guide — Search Modes & Recipes";
+                    body = _isZh
+                        ? "• 正则 + 宏：支持完整正则与中文/办公快捷宏（\\money 金额、\\date 日期、\\phone 手机、\\clause 条款、\\K 仅命中右侧）。\r\n" +
+                          "  【高频复合写法模板】（把“开头词/结尾字”替换为实际文字，更多见「正则语法 → 复合实战」）：\r\n" +
+                          "   1) 段首某词到整行结束：^开头词.*$（兼容空格写 ^\\s*开头词.*$）\r\n" +
+                          "   2) 段首某词到首个目标字结尾：^开头词.*?结尾字（*? 为非贪婪最短匹配）\r\n" +
+                          "   3) 有目标字到该字、无则到段尾：^开头词.*?(?:结尾字|$)（(?:a|b) 为打包“或”分组）\r\n" +
+                          "   4) 到目标字前但不含该字本身：^开头词.*?(?=结尾字)（去掉 ^ 则不限段首）\r\n\r\n" +
+                          "• 布尔 / NEAR 邻近：支持 AND / OR / NOT / 括号与词距检索，例：(甲方 OR 乙方) AND (违约 NEAR/10 赔偿) NOT 草案。\r\n\r\n" +
+                          "• 宽松 / 模糊：自动兼容全半角、简繁同搜（搜“协议”命中“協議”），并支持 * ? 通配及 1~2 字拼写容错。\r\n\r\n" +
+                          "• 仅按格式查找：无需输入文字，直接按加粗、红字、高亮、样式名或字号定位全文片段。"
+                        : "• Regex + Macros: Standard regex plus macros (\\money, \\date, \\phone, \\clause, \\K reset).\r\n" +
+                          "  [Common Composite Templates] (replace Prefix/End; more in 'Regex Ref -> Recipes'):\r\n" +
+                          "   1) Line starting with Prefix to end: ^Prefix.*$ (with indent: ^\\s*Prefix.*$)\r\n" +
+                          "   2) From Prefix to first End: ^Prefix.*?End (*? = lazy shortest match)\r\n" +
+                          "   3) Stop at End OR line end: ^Prefix.*?(?:End|$) ((?:a|b) groups OR)\r\n" +
+                          "   4) Up to End excluding it: ^Prefix.*?(?=End) (drop ^ for mid-line)\r\n\r\n" +
+                          "• Boolean / NEAR: Supports AND / OR / NOT / parentheses & proximity, e.g. (alpha OR beta) AND (term NEAR/10 value) NOT draft.\r\n\r\n" +
+                          "• Loose / Fuzzy: Handles full/half-width, SC/TC equivalence, * ? wildcards, and 1-2 edit typo tolerance.\r\n\r\n" +
+                          "• Format Only: Leave query empty and locate runs purely by bold, color, highlight, style, or font size.";
+                    break;
+                case "replace":
+                    title = _isZh ? "功能指南 — 保格式替换指令" : "Guide — Replace Directives";
+                    body = _isZh
+                        ? "替换保留命中文本原有的字体、字号、加粗与颜色，并支持以下动态指令：\r\n\r\n" +
+                          "• $0：整个命中文本   |   $1..$99：括号捕获分组\r\n" +
+                          "• $U1 / $L1 / $T1：第 1 组转全大写 / 全小写 / 首字母大写\r\n" +
+                          "• $i 或 $i(10,5)：自动递增序号（起始值 10，步长 5）\r\n" +
+                          "• $h(0) / $f(0)：全角转半角 / 半角转全角\r\n" +
+                          "• $y2z(0) / $z2y(0)：英文标点转中文 / 中文标点转英文\r\n" +
+                          "• $c2n(1)：中文数字转阿拉伯数字（如 第十二条 → 第12条）\r\n\r\n" +
+                          "• 留空直接点击替换 = 删除命中文本；「替换选中并下一处」原位更新不重扫全文。"
+                        : "Replacements preserve original font/bold/color and support dynamic directives:\r\n\r\n" +
+                          "• $0: Full match  |  $1..$99: Capture groups\r\n" +
+                          "• $U1 / $L1 / $T1: UPPERCASE / lowercase / Title Case\r\n" +
+                          "• $i or $i(10,5): Auto counter (start=10, step=5)\r\n" +
+                          "• $h(0) / $f(0): Full-width <-> Half-width\r\n" +
+                          "• $y2z(0) / $z2y(0): ASCII <-> CJK punctuation\r\n" +
+                          "• $c2n(1): Chinese numerals to Arabic digits\r\n\r\n" +
+                          "• Empty replacement deletes matches; 'Replace & Next' updates in-place without rescanning.";
+                    break;
+                case "highlight":
+                    title = _isZh ? "功能指南 — 临时高亮与颜色" : "Guide — Highlight Colors";
+                    body = _isZh
+                        ? "• 可在下拉框自由选择 7 种高亮颜色（黄 / 浅绿 / 青 / 粉红 / 蓝 / 红 / 浅灰）。\r\n" +
+                          "• 点击「高亮全部」会自动记录每一处原有的高亮色；点击「清除高亮」或按 Esc 即可无损还原到原始高亮状态（绝不会把文档原本就有的绿/黄高亮误删）。\r\n" +
+                          "• 如需永久保留高亮，请切换到「提取标注」页使用永久高亮标注。"
+                        : "• Pick from 7 highlight colors (Yellow, Green, Turquoise, Pink, Blue, Red, Gray).\r\n" +
+                          "• 'Highlight' snapshots each hit's original highlight color; 'Clear HL' or Esc restores originals losslessly.\r\n" +
+                          "• For permanent highlighting, use the 'Extract & Tag' tab.";
+                    break;
+                case "format":
+                    title = _isZh ? "功能指南 — 格式条件过滤" : "Guide — Format Filter";
+                    body = _isZh
+                        ? "• 勾选「启用」后，仅保留同时满足文字条件与格式条件的命中项。\r\n" +
+                          "• 若上方模式切换为「仅按格式查找」，则无需填关键词，直接查找符合格式的全部片段。\r\n" +
+                          "• 字体颜色支持十六进制色值（如 #DC2626 红色）或填 COLORED 匹配所有非默认黑色字体。\r\n" +
+                          "• 样式名支持模糊包含（如填“标题”可同时匹配标题 1/2/3）。"
+                        : "• When enabled, only matches satisfying both text and format criteria are kept.\r\n" +
+                          "• In 'Format Only' mode, query is ignored and all matching runs are returned.\r\n" +
+                          "• Font Color accepts hex (e.g. #DC2626) or COLORED for any non-automatic color.\r\n" +
+                          "• Style Name matches by substring (e.g. Heading matches Heading 1/2/3).";
+                    break;
+                case "batch":
+                    title = _isZh ? "功能指南 — 批量多规则清洗" : "Guide — Batch Multi-Rule Clean";
+                    body = _isZh
+                        ? "• 每行书写一条规则：正则表达式 => 替换文本（# 开头为注释行；若原文需包含 => 请写 \\=>）。\r\n" +
+                          "• 多条规则按从上到下顺序级联生效，全部替换支持 $1、$c2n(1)、$y2z(0) 等高级指令。\r\n" +
+                          "• 点击「预演命中结果」会无损列出每一条具体命中的位置与「原文 ──▶ 替换后预览」，点击任一预演条目可直接在文档中跳转定位！\r\n" +
+                          "• 点击「一键执行批量清洗」会将所有规则合并为单步 Ctrl+Z 撤销组，随时可一次撤回。"
+                        : "• One rule per line: regex => replacement (# for comments; escape literal => as \\=>).\r\n" +
+                          "• Rules cascade top-to-bottom and support $1, $c2n(1), $y2z(0), etc.\r\n" +
+                          "• 'Preview Hits' safely lists concrete matches with 'Original -> Replacement' previews; click any row to jump directly in the document!\r\n" +
+                          "• 'Run Batch Clean' groups all rules into a single Ctrl+Z undo step.";
+                    break;
+                default:
+                    title = _isZh ? "功能指南 — 提取与永久标注" : "Guide — Extract & Permanent Tag";
+                    body = _isZh
+                        ? "• 自动汇总「搜索替换」页的全部命中项，支持一键去重、附带位置与页码、复制或导出 TXT/CSV。\r\n" +
+                          "• 底部标注按钮会对全部命中执行永久格式修改（批量加粗、红/蓝字、自选颜色永久高亮或批量插入 Word/WPS 批注），均支持单步 Ctrl+Z 撤销。"
+                        : "• Summarizes all current search matches for deduplication, copy, or TXT/CSV export.\r\n" +
+                          "• Bottom annotation controls permanently apply Bold, Red/Blue font, chosen Highlight color, or Word/WPS Comments to all matches (single-step Ctrl+Z undo supported).";
+                    break;
+            }
+
+            using (var dlg = new Form
+            {
+                Text = title,
+                Width = S(440),
+                Height = S(320),
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.SizableToolWindow,
+                BackColor = ColCard,
+                Font = _fontBase
+            })
+            {
+                var tb = new TextBox
+                {
+                    Multiline = true,
+                    ReadOnly = true,
+                    Dock = DockStyle.Fill,
+                    ScrollBars = ScrollBars.Vertical,
+                    BorderStyle = BorderStyle.None,
+                    BackColor = ColCard,
+                    ForeColor = ColText,
+                    Font = _fontBase,
+                    Text = body,
+                    SelectionStart = 0,
+                    SelectionLength = 0
+                };
+                var pad = new Panel { Dock = DockStyle.Fill, Padding = SP(14, 12, 14, 8), BackColor = ColCard };
+                pad.Controls.Add(tb);
+                var btnOk = MakeBtn(_isZh ? "知道了" : "Got it", "primary", 30);
+                btnOk.Dock = DockStyle.Bottom;
+                btnOk.Click += (s, e) => dlg.Close();
+                var bot = new Panel { Dock = DockStyle.Bottom, Height = S(44), Padding = SP(14, 5, 14, 8), BackColor = ColBg };
+                bot.Controls.Add(btnOk);
+                dlg.Controls.Add(pad);
+                dlg.Controls.Add(bot);
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private ComboBox CreateHighlightColorCombo()
+        {
+            var cbo = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = Math.Max(S(20), _lineH + S(2)),
+                Dock = DockStyle.Fill,
+                Font = _fontSmall,
+                Margin = SP(2, 2, 2, 2)
+            };
+            cbo.DrawItem += (s, e) =>
+            {
+                e.DrawBackground();
+                if (e.Index < 0 || e.Index >= HlColorDefs.GetLength(0)) return;
+                bool sel = (e.State & DrawItemState.Selected) != 0;
+                Color fg = sel ? SystemColors.HighlightText : ColText;
+                int swSz = Math.Max(S(11), _lineH - S(5));
+                int swY = e.Bounds.Top + (e.Bounds.Height - swSz) / 2;
+                var swRect = new Rectangle(e.Bounds.Left + S(4), swY, swSz, swSz);
+                using (var br = new SolidBrush(HlSwatchColors[e.Index]))
+                    e.Graphics.FillRectangle(br, swRect);
+                e.Graphics.DrawRectangle(_penBorder, swRect);
+                var txtRect = new Rectangle(swRect.Right + S(6), e.Bounds.Top, Math.Max(1, e.Bounds.Right - swRect.Right - S(8)), e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics, cbo.Items[e.Index].ToString(), _fontSmall, txtRect, fg,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                e.DrawFocusRectangle();
+            };
+            PopulateColorSwatchCombo(cbo, 0);
+            return cbo;
+        }
+
+        private void PopulateColorSwatchCombo(ComboBox cbo, int selectIdx)
+        {
+            if (cbo == null) return;
+            _bindingUi = true;
+            try
+            {
+                cbo.Items.Clear();
+                for (int i = 0; i < HlColorDefs.GetLength(0); i++)
+                    cbo.Items.Add(_isZh ? HlColorDefs[i, 1] : HlColorDefs[i, 2]);
+                cbo.SelectedIndex = Math.Max(0, Math.Min(cbo.Items.Count - 1, selectIdx));
+            }
+            finally { _bindingUi = false; }
+        }
+
+        private static string SelectedHlColorKey(ComboBox cbo)
+        {
+            if (cbo == null) return "yellow";
+            int idx = cbo.SelectedIndex;
+            if (idx >= 0 && idx < HlColorDefs.GetLength(0)) return HlColorDefs[idx, 0];
+            return "yellow";
+        }
+
+        private Button MakeBtn(string text, string style = "default", int minHeight96 = 30)
+        {
+            var b = new Button
+            {
+                Text = text,
+                Height = Math.Max(S(minHeight96), _lineH + S(10)),
+                Dock = DockStyle.Fill,
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand,
+                Margin = SP(3, 3, 3, 3),
+                TextAlign = ContentAlignment.MiddleCenter,
+                AutoEllipsis = true,
+                UseMnemonic = false,
+                AccessibleName = text
+            };
+            b.FlatAppearance.BorderSize = 1;
+            if (style == "primary")
+            {
+                b.BackColor = ColBlue;
+                b.ForeColor = Color.White;
+                b.Font = _fontBold;
+                b.FlatAppearance.BorderColor = ColBlue;
+                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 78, 216);
+            }
+            else if (style == "danger")
+            {
+                b.BackColor = ColDangerBg;
+                b.ForeColor = ColDanger;
+                b.Font = _fontBase;
+                b.FlatAppearance.BorderColor = ColDangerBorder;
+                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 226, 226);
+            }
+            else if (style == "chip")
+            {
+                b.BackColor = ColBlueBg;
+                b.ForeColor = ColBlue;
+                b.Font = _fontMonoSmall;
+                b.FlatAppearance.BorderColor = ColBlueBorder;
+                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(219, 234, 254);
+            }
+            else if (style == "example")
+            {
+                b.BackColor = Color.FromArgb(248, 250, 252);
+                b.ForeColor = ColBlue;
+                b.Font = _fontSmall;
+                b.FlatAppearance.BorderColor = ColBlueBorder;
+                b.FlatAppearance.MouseOverBackColor = ColBlueBg;
+                b.Dock = DockStyle.None;
+                b.AutoSize = true;
+                b.Height = Math.Max(S(23), _lineH + S(4));
+                b.Padding = SP(4, 0, 4, 0);
+                b.Margin = SP(0, 2, 4, 2);
+            }
+            else if (style == "toggle")
+            {
+                b.BackColor = Color.FromArgb(248, 250, 252);
+                b.ForeColor = ColText;
+                b.Font = _fontSmall;
+                b.FlatAppearance.BorderColor = ColBorder;
+                b.FlatAppearance.MouseOverBackColor = ColBlueBg;
+            }
+            else if (style == "link")
+            {
+                b.BackColor = Color.Transparent;
+                b.ForeColor = ColBlue;
+                b.Font = _fontSmallBold;
+                b.FlatAppearance.BorderSize = 0;
+                b.FlatAppearance.MouseOverBackColor = ColBlueBg;
+            }
+            else
+            {
+                b.BackColor = Color.White;
+                b.ForeColor = ColText;
+                b.Font = _fontBase;
+                b.FlatAppearance.BorderColor = ColBorder;
+                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+            }
+            return b;
+        }
+
+        private Label MakeFieldLabel(string text)
+        {
+            return new Label
+            {
+                Text = text,
+                AutoSize = true,
+                ForeColor = ColMuted,
+                Font = _fontSmall,
+                UseMnemonic = false,
+                Margin = SP(0, 2, 0, 2)
+            };
+        }
+
+        private CheckBox MakeCheck(string text, bool isChecked)
+        {
+            return new CheckBox
+            {
+                Text = text,
+                AutoSize = true,
+                Checked = isChecked,
+                ForeColor = ColText,
+                Font = _fontBase,
+                UseMnemonic = false,
+                Margin = SP(0, 2, 4, 2),
+                Cursor = Cursors.Hand,
+                AccessibleName = text
+            };
+        }
+
+        private static void AddStackRow(TableLayoutPanel stack, Control ctrl)
+        {
+            int row = stack.RowCount++;
+            stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            ctrl.Dock = DockStyle.Fill;
+            stack.Controls.Add(ctrl, 0, row);
+        }
+
+        private Panel CreateCard(TableLayoutPanel parentStack, string title, out TableLayoutPanel body, Control rightCtrl = null)
+        {
+            var card = new Panel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = ColCard,
+                Padding = SP(12, 10, 12, 10),
+                Margin = SP(0, 0, 0, 8)
+            };
+            card.Paint += (s, e) => e.Graphics.DrawRectangle(_penBorder, 0, 0, card.Width - 1, card.Height - 1);
+
+            body = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                BackColor = ColCard,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+
+            if (!string.IsNullOrEmpty(title))
+            {
+                var hdr = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    AutoSize = true,
+                    ColumnCount = rightCtrl != null ? 2 : 1,
+                    Margin = SP(0, 0, 0, 6),
+                    BackColor = ColCard
+                };
+                hdr.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                if (rightCtrl != null) hdr.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                hdr.Controls.Add(new Label
+                {
+                    Text = title,
+                    AutoSize = true,
+                    Font = _fontCardTitle,
+                    ForeColor = ColText,
+                    UseMnemonic = false,
+                    Anchor = AnchorStyles.Left,
+                    Margin = SP(0, 2, 4, 2)
+                }, 0, 0);
+                if (rightCtrl != null)
+                {
+                    rightCtrl.Anchor = AnchorStyles.Right;
+                    hdr.Controls.Add(rightCtrl, 1, 0);
+                }
+                AddStackRow(body, hdr);
+            }
+
+            card.Controls.Add(body);
+            AddStackRow(parentStack, card);
+            return card;
+        }
+
+        private void BuildUI()
+        {
+            // Top Header (clean title + EN/ZH toggle; contextual '?' sits next to each feature!)
+            int hdrH = Math.Max(S(42), _lineH + S(18));
+            var topBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = hdrH,
+                ColumnCount = 2,
+                BackColor = Color.White,
+                Padding = SP(12, 6, 12, 6)
+            };
+            topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            _lblTitle = new Label
+            {
+                Text = "增强搜索",
+                AutoSize = true,
+                Font = _fontTitle,
+                ForeColor = ColText,
+                UseMnemonic = false,
+                Anchor = AnchorStyles.Left,
+                Margin = SP(0, 2, 0, 2)
+            };
+
+            _btnLang = new Button
+            {
+                Text = "EN",
+                Width = S(50),
+                Height = Math.Max(S(26), _lineH + S(6)),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                ForeColor = ColMuted,
+                Font = _fontSmallBold,
+                UseMnemonic = false,
+                Cursor = Cursors.Hand,
+                Anchor = AnchorStyles.Right,
+                Margin = Padding.Empty,
+                AccessibleName = "Toggle Language"
+            };
+            _btnLang.FlatAppearance.BorderColor = ColBorder;
+            _btnLang.Click += (s, e) => { _isZh = !_isZh; ApplyLanguage(true); };
+            topBar.Controls.Add(_lblTitle, 0, 0);
+            topBar.Controls.Add(_btnLang, 1, 0);
+
+            // Navigation Bar (4 tabs: Find & Replace | Batch Clean | Extract & Tag | Regex Ref)
+            string[] navLabels = { "搜索替换", "批量清洗", "提取标注", "正则语法" };
+            int navH = Math.Max(S(36), _lineH + S(14));
+            var navBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = navH,
+                ColumnCount = navLabels.Length,
+                RowCount = 2,
+                BackColor = Color.White,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            navBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            navBar.RowStyles.Add(new RowStyle(SizeType.Absolute, S(3)));
+            _navBtns = new Button[navLabels.Length];
+            _navIndicators = new Panel[navLabels.Length];
+            for (int i = 0; i < navLabels.Length; i++)
+            {
+                int idx = i;
+                navBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / navLabels.Length));
+                var b = new Button
+                {
+                    Text = navLabels[i],
+                    Dock = DockStyle.Fill,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = Color.White,
+                    ForeColor = ColMuted,
+                    Font = _fontBase,
+                    Cursor = Cursors.Hand,
+                    UseMnemonic = false,
+                    Margin = Padding.Empty,
+                    AccessibleName = navLabels[i]
+                };
+                b.FlatAppearance.BorderSize = 0;
+                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(248, 250, 252);
+                b.Click += (s, e) => SelectPage(idx);
+                _navBtns[i] = b;
+                navBar.Controls.Add(b, i, 0);
+
+                var ind = new Panel { Dock = DockStyle.Fill, BackColor = ColBorder, Margin = Padding.Empty };
+                _navIndicators[i] = ind;
+                navBar.Controls.Add(ind, i, 1);
+            }
+
+            // Bottom Status Bar
+            int statusH = Math.Max(S(30), _lineH + S(10));
+            var statusBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = statusH,
+                ColumnCount = 2,
+                BackColor = Color.White,
+                Padding = SP(10, 3, 8, 3)
+            };
+            statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            statusBar.Paint += (s, e) => e.Graphics.DrawLine(_penBorder, 0, 0, statusBar.Width, 0);
+
+            _lblStatus = new Label
+            {
+                Text = "就绪 · Ctrl+F 查找 · F3/Shift+F3 跳转",
+                Dock = DockStyle.Fill,
+                ForeColor = ColMuted,
+                Font = _fontSmall,
+                UseMnemonic = false,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _btnOpenLog = MakeBtn("日志", "link", 22);
+            _btnOpenLog.Dock = DockStyle.None;
+            _btnOpenLog.AutoSize = true;
+            _btnOpenLog.Margin = Padding.Empty;
+            _btnOpenLog.Anchor = AnchorStyles.Right;
+            _btnOpenLog.Click += (s, e) => DiagLog.OpenLogFolder();
+            statusBar.Controls.Add(_lblStatus, 0, 0);
+            statusBar.Controls.Add(_btnOpenLog, 1, 0);
+
+            // Pages
+            var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = ColBg };
+            _pages = new Panel[4];
+            _pages[0] = BuildSearchPage();
+            _pages[1] = BuildBatchPage();
+            _pages[2] = BuildExtractPage();
+            _pages[3] = BuildRegexRefPage();
+            for (int i = 0; i < _pages.Length; i++)
+            {
+                _pages[i].Visible = false;
+                pageHost.Controls.Add(_pages[i]);
+            }
+
+            Controls.Add(pageHost);
+            Controls.Add(navBar);
+            Controls.Add(topBar);
+            Controls.Add(statusBar);
+        }
+
+        private void SelectPage(int idx)
+        {
+            _currentPage = idx;
+            for (int i = 0; i < _pages.Length; i++)
+            {
+                bool active = i == idx;
+                _pages[i].Visible = active;
+                _navBtns[i].ForeColor = active ? ColBlue : ColMuted;
+                _navBtns[i].Font = active ? _fontBold : _fontBase;
+                _navIndicators[i].BackColor = active ? ColBlue : ColBorder;
+            }
+            if (idx == 2) RefreshExtractPreview();
+            if (idx == 3) ResizeRegexRefColumns();
+            if (idx == 1) ResizeBatchPreviewColumns();
+        }
+
+        private Panel BuildSearchPage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(10, 8, 10, 8) };
+            _splitSearch = new SplitContainer
+            {
+                Size = new Size(S(480), S(720)),
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Horizontal,
+                SplitterWidth = S(8),
+                BackColor = ColBg,
+                Panel1MinSize = S(180),
+                Panel2MinSize = S(130)
+            };
+            _splitSearch.Paint += (s, e) =>
+            {
+                int y = _splitSearch.SplitterDistance + _splitSearch.SplitterWidth / 2;
+                int cx = _splitSearch.Width / 2;
+                using (var br = new SolidBrush(Color.FromArgb(148, 163, 184)))
+                {
+                    int r = Math.Max(2, S(2));
+                    for (int k = -2; k <= 2; k++)
+                        e.Graphics.FillEllipse(br, cx + k * S(8) - r / 2, y - r / 2, r, r);
+                }
+            };
+            try { _splitSearch.SplitterDistance = S(395); } catch { }
+            bool splitInitialized = false;
+            _splitSearch.SizeChanged += (s, e) =>
+            {
+                if (!splitInitialized && _splitSearch.Height > S(360))
+                {
+                    splitInitialized = true;
+                    int min1 = _splitSearch.Panel1MinSize;
+                    int max1 = _splitSearch.Height - _splitSearch.Panel2MinSize - _splitSearch.SplitterWidth;
+                    int target = Math.Min(max1, Math.Max(min1, (int)(_splitSearch.Height * 0.61)));
+                    try { _splitSearch.SplitterDistance = target; } catch { }
+                }
+            };
+
+            // --- TOP PANEL ---
+            var topScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = ColBg, Padding = SP(0, 0, 2, 0) };
+            var stack = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                BackColor = ColBg
+            };
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+
+            // Card 1: Search & Replace Core
+            TableLayoutPanel c1;
+            CreateCard(stack, null, out c1);
+
+            var modeGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
+            modeGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46F));
+            modeGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 54F));
+            var modeLblRow = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty, Padding = Padding.Empty };
+            modeLblRow.Controls.Add(MakeFieldLabel("搜索模式"));
+            modeLblRow.Controls.Add(MakeFeatureHelpBtn("mode"));
+            modeGrid.Controls.Add(modeLblRow, 0, 0);
+            modeGrid.Controls.Add(MakeFieldLabel("快捷常用模板"), 1, 0);
+            _cboMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 2), AccessibleName = "Search Mode" };
+            _cboTemplates = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 2), AccessibleName = "Quick Templates" };
+            PopulateModeCombo(0);
+            _cboTemplates.Items.Add("-- 选择内置正则模板 --");
+            _cboTemplates.SelectedIndex = 0;
+            modeGrid.Controls.Add(_cboMode, 0, 1);
+            modeGrid.Controls.Add(_cboTemplates, 1, 1);
+            AddStackRow(c1, modeGrid);
+
+            var qHdr = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 0, 0, 2) };
+            qHdr.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            qHdr.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            qHdr.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            qHdr.Controls.Add(MakeFieldLabel("查找表达式（Enter 搜索 · Alt+↑↓ 历史）"), 0, 0);
+            _btnOpenRegexRef = MakeBtn("正则表", "link", 24);
+            _btnOpenRegexRef.Dock = DockStyle.None; _btnOpenRegexRef.AutoSize = true; _btnOpenRegexRef.Margin = SP(0, 0, 4, 0);
+            _btnOpenRegexRef.Click += (s, e) => SelectPage(3);
+            _btnToggleMacros = MakeBtn("快捷宏 ▸", "toggle", 24);
+            _btnToggleMacros.Dock = DockStyle.None; _btnToggleMacros.AutoSize = true; _btnToggleMacros.Margin = Padding.Empty;
+            qHdr.Controls.Add(_btnOpenRegexRef, 1, 0);
+            qHdr.Controls.Add(_btnToggleMacros, 2, 0);
+            AddStackRow(c1, qHdr);
+
+            // Query input with clickable placeholder overlay (multiline TextBox doesn't support EM_SETCUEBANNER)
+            var qWrap = new Panel { Dock = DockStyle.Fill, Height = Math.Max(S(50), _lineH * 2 + S(14)), Margin = SP(0, 2, 0, 3) };
+            _txtQuery = new TextBox
+            {
+                Multiline = true,
+                Dock = DockStyle.Fill,
+                Font = _fontMono,
+                ScrollBars = ScrollBars.Vertical,
+                BorderStyle = BorderStyle.FixedSingle,
+                AccessibleName = "Search Query"
+            };
+            _lblQueryPlaceholder = new Label
+            {
+                Text = "输入关键词、正则或点击下方一键示例（如 \\money / \\date）...",
+                Location = new Point(S(5), S(4)),
+                AutoSize = true,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Font = _fontSmall,
+                UseMnemonic = false,
+                Cursor = Cursors.IBeam
+            };
+            _lblQueryPlaceholder.Click += (s, e) => { if (_txtQuery.Enabled) _txtQuery.Focus(); };
+            _txtQuery.SizeChanged += (s, e) =>
+            {
+                if (_lblQueryPlaceholder != null && !_lblQueryPlaceholder.IsDisposed)
+                    _lblQueryPlaceholder.MaximumSize = new Size(Math.Max(S(140), _txtQuery.ClientSize.Width - S(12)), 0);
+            };
+            _txtQuery.TextChanged += (s, e) =>
+            {
+                _lblQueryPlaceholder.Visible = string.IsNullOrEmpty(_txtQuery.Text) && _txtQuery.Enabled;
+                if (_bindingUi) return;
+                _valTimer.Stop();
+                _valTimer.Start();
+            };
+            _txtQuery.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter && (e.Control || !e.Shift))
+                {
+                    e.SuppressKeyPress = true;
+                    RunSearch();
+                }
+                else if (e.Alt && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down))
+                {
+                    e.SuppressKeyPress = true;
+                    CycleSearchHistory(e.KeyCode == Keys.Up ? 1 : -1);
+                }
+            };
+            _txtQuery.Controls.Add(_lblQueryPlaceholder);
+            qWrap.Controls.Add(_txtQuery);
+            AddStackRow(c1, qWrap);
+
+            // Mode-aware 1-click quick-try examples strip (instant discoverability!)
+            _pnlQuickExamples = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = ColCard,
+                Margin = SP(0, 1, 0, 4),
+                Padding = Padding.Empty
+            };
+            AddStackRow(c1, _pnlQuickExamples);
+
+            // Inline syntax validation / macro preview hint
+            _lblQueryHint = new Label
+            {
+                Text = "",
+                AutoSize = true,
+                Font = _fontSmall,
+                ForeColor = ColMuted,
+                UseMnemonic = false,
+                Visible = false,
+                Margin = SP(0, 0, 0, 5)
+            };
+            _wrapLabels.Add(_lblQueryHint);
+            AddStackRow(c1, _lblQueryHint);
+
+            // Macro grid (4-column uniform grid)
+            _pnlMacros = new Panel { Dock = DockStyle.Fill, AutoSize = true, Visible = false, Margin = SP(0, 2, 0, 6) };
+            var macroGrid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4 };
+            for (int i = 0; i < 4; i++) macroGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
+            for (int i = 0; i < MacroItems.GetLength(0); i++)
+            {
+                string tok = MacroItems[i, 0];
+                var chip = MakeBtn(tok, "chip", 26);
+                chip.Margin = SP(2, 2, 2, 2);
+                chip.Click += (s, e) => InsertQueryToken(tok);
+                _macroButtons.Add(chip);
+                macroGrid.Controls.Add(chip, i % 4, i / 4);
+            }
+            _pnlMacros.Controls.Add(macroGrid);
+            AddStackRow(c1, _pnlMacros);
+            _btnToggleMacros.Click += (s, e) => { _pnlMacros.Visible = !_pnlMacros.Visible; UpdateToggleButtonTexts(); };
+
+            // Replace row + Save + contextual '?' (2-column TableLayoutPanel so '?' never clips even at 340px narrow!)
+            var repLblRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 1, 0, 1) };
+            repLblRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            repLblRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var lblRep = MakeFieldLabel("替换为（Enter 替换选中项 · $1 / $U1 / $i / $h / $y2z / $c2n）");
+            lblRep.Dock = DockStyle.Fill;
+            lblRep.AutoSize = false;
+            lblRep.Height = Math.Max(S(20), _lineH + S(2));
+            lblRep.AutoEllipsis = true;
+            lblRep.TextAlign = ContentAlignment.MiddleLeft;
+            repLblRow.Controls.Add(lblRep, 0, 0);
+            repLblRow.Controls.Add(MakeFeatureHelpBtn("replace"), 1, 0);
+            AddStackRow(c1, repLblRow);
+            var repGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 2, 0, 5) };
+            repGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            repGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _txtReplace = new TextBox { Dock = DockStyle.Fill, Font = _fontMono, Margin = SP(0, 2, 4, 2), AccessibleName = "Replace Text" };
+            UiDpi.SetCueBanner(_txtReplace, "留空表示删除命中文本...");
+            _txtReplace.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; ReplaceMatches(true); }
+            };
+            _btnSaveFav = MakeBtn("收藏", "default", 27);
+            _btnSaveFav.Dock = DockStyle.None; _btnSaveFav.Width = S(62); _btnSaveFav.Margin = Padding.Empty;
+            _btnSaveFav.Click += (s, e) => SaveCurrentPattern();
+            repGrid.Controls.Add(_txtReplace, 0, 0);
+            repGrid.Controls.Add(_btnSaveFav, 1, 0);
+            AddStackRow(c1, repGrid);
+
+            var favGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 1, 0, 7) };
+            favGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            favGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _cboSaved = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 2), AccessibleName = "Saved Patterns" };
+            _cboSaved.SelectedIndexChanged += (s, e) =>
+            {
+                if (_bindingUi) return;
+                int i = _cboSaved.SelectedIndex - 1;
+                if (i >= 0 && i < _savedPatterns.Count)
+                {
+                    var item = _savedPatterns[i];
+                    int mIdx = GetPrefInt(item, "mode", 0);
+                    if (mIdx >= 0 && mIdx < _cboMode.Items.Count) _cboMode.SelectedIndex = mIdx;
+                    _txtQuery.Text = item.ContainsKey("query") ? Convert.ToString(item["query"]) : "";
+                    _txtReplace.Text = item.ContainsKey("replace") ? Convert.ToString(item["replace"]) : "";
+                }
+                if (_btnDelSaved != null) _btnDelSaved.Enabled = _cboSaved.SelectedIndex > 0;
+            };
+            _btnDelSaved = MakeBtn("删除", "danger", 26);
+            _btnDelSaved.Dock = DockStyle.None; _btnDelSaved.Width = S(62); _btnDelSaved.Margin = Padding.Empty;
+            _btnDelSaved.Enabled = false;
+            _btnDelSaved.Click += (s, e) => DeleteSelectedSavedPattern();
+            favGrid.Controls.Add(_cboSaved, 0, 0);
+            favGrid.Controls.Add(_btnDelSaved, 1, 0);
+            AddStackRow(c1, favGrid);
+
+            // Action Buttons Row 1 (with crisp vector icons!)
+            var act1 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 1, 0, 3) };
+            act1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
+            act1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
+            act1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
+            _btnSearch = MakeBtn(" 搜索文档", "primary", 34); ApplyBtnIcon(_btnSearch, "search", Color.White); _btnSearch.Click += (s, e) => RunSearch();
+            _btnHl = MakeBtn(" 高亮全部", "default", 34); ApplyBtnIcon(_btnHl, "highlight", ColText); _btnHl.Click += (s, e) => HighlightAllMatches();
+            _btnClrHl = MakeBtn(" 清除高亮", "default", 34); ApplyBtnIcon(_btnClrHl, "clear", ColMuted); _btnClrHl.Click += (s, e) => ClearHighlights();
+            act1.Controls.Add(_btnSearch, 0, 0);
+            act1.Controls.Add(_btnHl, 1, 0);
+            act1.Controls.Add(_btnClrHl, 2, 0);
+            AddStackRow(c1, act1);
+
+            // Highlight Color Picker Bar (selectable color swatch + contextual '?'!)
+            var hlColorRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 0, 0, 4) };
+            hlColorRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            hlColorRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            hlColorRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var lblHlColor = MakeFieldLabel("高亮颜色:");
+            lblHlColor.Anchor = AnchorStyles.Left;
+            lblHlColor.Margin = SP(2, 4, 6, 2);
+            _cboHlColor = CreateHighlightColorCombo();
+            _cboHlColor.AccessibleName = "Highlight Color";
+            _cboHlColor.SelectedIndexChanged += (s, e) =>
+            {
+                if (_bindingUi) return;
+                if (_cboAnnoHlColor != null && _cboAnnoHlColor.SelectedIndex != _cboHlColor.SelectedIndex && _cboHlColor.SelectedIndex >= 0)
+                {
+                    _bindingUi = true;
+                    try { _cboAnnoHlColor.SelectedIndex = _cboHlColor.SelectedIndex; } finally { _bindingUi = false; }
+                }
+                PersistData();
+            };
+            var btnHlHelp = MakeFeatureHelpBtn("highlight");
+            btnHlHelp.Anchor = AnchorStyles.Right;
+            btnHlHelp.Margin = SP(4, 3, 0, 2);
+            hlColorRow.Controls.Add(lblHlColor, 0, 0);
+            hlColorRow.Controls.Add(_cboHlColor, 1, 0);
+            hlColorRow.Controls.Add(btnHlHelp, 2, 0);
+            AddStackRow(c1, hlColorRow);
+
+            // Action Buttons Row 2
+            var act2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+            act2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            act2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            _btnRepOne = MakeBtn(" 替换选中并下一处", "default", 31); ApplyBtnIcon(_btnRepOne, "replace", ColBlue); _btnRepOne.Click += (s, e) => ReplaceMatches(true);
+            _btnRepAll = MakeBtn(" 全部保格式替换", "danger", 31); ApplyBtnIcon(_btnRepAll, "replace", ColDanger); _btnRepAll.Click += (s, e) => ReplaceMatches(false);
+            act2.Controls.Add(_btnRepOne, 0, 0);
+            act2.Controls.Add(_btnRepAll, 1, 0);
+            AddStackRow(c1, act2);
+
+            // Collapsible Toggles Row
+            var togGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 7) };
+            togGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            togGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            _btnToggleOpts = MakeBtn("▸ 搜索选项与范围", "toggle", 29);
+            _btnToggleFmt = MakeBtn("▸ 格式条件过滤", "toggle", 29);
+            togGrid.Controls.Add(_btnToggleOpts, 0, 0);
+            togGrid.Controls.Add(_btnToggleFmt, 1, 0);
+            AddStackRow(stack, togGrid);
+
+            // Collapsible Card: Options & Scope
+            TableLayoutPanel cOpt;
+            _pnlOptions = CreateCard(stack, "搜索选项与扫描范围", out cOpt);
+            _pnlOptions.Visible = false;
+
+            var optGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
+            optGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            optGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            _chkIgnoreCase = MakeCheck("忽略大小写 (Alt+C)", false);
+            _chkMultiline = MakeCheck("多行匹配 (^/$)", true);
+            _chkSelectionOnly = MakeCheck("仅当前选区", false);
+            _chkFullHalf = MakeCheck("忽略全半角", true);
+            _chkPuncSpace = MakeCheck("忽略标点空格", false);
+            _chkScTc = MakeCheck("简繁同搜", true);
+            optGrid.Controls.Add(_chkIgnoreCase, 0, 0);
+            optGrid.Controls.Add(_chkMultiline, 1, 0);
+            optGrid.Controls.Add(_chkSelectionOnly, 0, 1);
+            optGrid.Controls.Add(_chkFullHalf, 1, 1);
+            optGrid.Controls.Add(_chkPuncSpace, 0, 2);
+            optGrid.Controls.Add(_chkScTc, 1, 2);
+            AddStackRow(cOpt, optGrid);
+
+            var fuzRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 8) };
+            fuzRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            fuzRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _lblFuzzyDist = new Label { Text = "模糊容错距离:", AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = ColMuted, Font = _fontSmall, UseMnemonic = false, Margin = SP(0, 4, 8, 0) };
+            _cboFuzzyDist = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+            PopulateFuzzyCombo(0);
+            fuzRow.Controls.Add(_lblFuzzyDist, 0, 0);
+            fuzRow.Controls.Add(_cboFuzzyDist, 1, 0);
+            AddStackRow(cOpt, fuzRow);
+
+            AddStackRow(cOpt, MakeFieldLabel("文档扫描范围"));
+            var scGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = Padding.Empty };
+            for (int i = 0; i < 3; i++) scGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
+            _chkScopeBody = MakeCheck("正文", true);
+            _chkScopeTables = MakeCheck("表格", true);
+            _chkScopeHeaders = MakeCheck("页眉页脚", true);
+            _chkScopeTextBoxes = MakeCheck("文本框", true);
+            _chkScopeFootnotes = MakeCheck("脚注尾注", true);
+            scGrid.Controls.Add(_chkScopeBody, 0, 0);
+            scGrid.Controls.Add(_chkScopeTables, 1, 0);
+            scGrid.Controls.Add(_chkScopeHeaders, 2, 0);
+            scGrid.Controls.Add(_chkScopeTextBoxes, 0, 1);
+            scGrid.Controls.Add(_chkScopeFootnotes, 1, 1);
+            AddStackRow(cOpt, scGrid);
+
+            // Collapsible Card: Format Filter
+            var fmtHdrRight = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty, Padding = Padding.Empty };
+            _chkEnableFormat = MakeCheck("启用", false);
+            _chkEnableFormat.Margin = SP(0, 2, 6, 0);
+            _btnResetFmt = MakeBtn("重置", "link", 22);
+            _btnResetFmt.Dock = DockStyle.None; _btnResetFmt.AutoSize = true; _btnResetFmt.Margin = Padding.Empty;
+            _btnResetFmt.Click += (s, e) => ResetFormatFilter();
+            fmtHdrRight.Controls.Add(_chkEnableFormat);
+            fmtHdrRight.Controls.Add(_btnResetFmt);
+            fmtHdrRight.Controls.Add(MakeFeatureHelpBtn("format"));
+
+            TableLayoutPanel cFmt;
+            _pnlFormat = CreateCard(stack, "格式条件联合过滤", out cFmt, fmtHdrRight);
+            _pnlFormat.Visible = false;
+
+            var triGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 0, 0, 7) };
+            for (int i = 0; i < 3; i++) triGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
+            _cboFmtBold = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 3, 2) };
+            _cboFmtItalic = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(2, 2, 2, 2) };
+            _cboFmtUnderline = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(3, 2, 0, 2) };
+            PopulateFormatCombos(0, 0, 0, 0);
+            triGrid.Controls.Add(_cboFmtBold, 0, 0);
+            triGrid.Controls.Add(_cboFmtItalic, 1, 0);
+            triGrid.Controls.Add(_cboFmtUnderline, 2, 0);
+            AddStackRow(cFmt, triGrid);
+
+            var fmt2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
+            fmt2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            fmt2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            fmt2.Controls.Add(MakeFieldLabel("高亮状态"), 0, 0);
+            fmt2.Controls.Add(MakeFieldLabel("字体颜色"), 1, 0);
+            _cboFmtHl = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 0) };
+            PopulateHighlightCombo(0);
+            _txtFmtColor = new TextBox { Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 0) };
+            fmt2.Controls.Add(_cboFmtHl, 0, 1);
+            fmt2.Controls.Add(_txtFmtColor, 1, 1);
+            AddStackRow(cFmt, fmt2);
+
+            var fmt3 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
+            fmt3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            fmt3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            fmt3.Controls.Add(MakeFieldLabel("段落样式名"), 0, 0);
+            fmt3.Controls.Add(MakeFieldLabel("字体名称"), 1, 0);
+            _txtFmtStyle = new TextBox { Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 0) };
+            _txtFmtFont = new TextBox { Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 0) };
+            fmt3.Controls.Add(_txtFmtStyle, 0, 1);
+            fmt3.Controls.Add(_txtFmtFont, 1, 1);
+            AddStackRow(cFmt, fmt3);
+
+            var fmt4 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+            fmt4.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            fmt4.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            fmt4.Controls.Add(MakeFieldLabel("最小字号 (pt)"), 0, 0);
+            fmt4.Controls.Add(MakeFieldLabel("最大字号 (pt)"), 1, 0);
+            _txtFmtMinSz = new TextBox { Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 0) };
+            _txtFmtMaxSz = new TextBox { Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 0) };
+            fmt4.Controls.Add(_txtFmtMinSz, 0, 1);
+            fmt4.Controls.Add(_txtFmtMaxSz, 1, 1);
+            AddStackRow(cFmt, fmt4);
+
+            _btnToggleOpts.Click += (s, e) => { _pnlOptions.Visible = !_pnlOptions.Visible; UpdateToggleButtonTexts(); };
+            _btnToggleFmt.Click += (s, e) =>
+            {
+                _pnlFormat.Visible = !_pnlFormat.Visible;
+                if (_pnlFormat.Visible) _chkEnableFormat.Checked = true;
+                UpdateToggleButtonTexts();
+            };
+            _cboMode.SelectedIndexChanged += (s, e) =>
+            {
+                if (_bindingUi) return;
+                if (_cboMode.SelectedIndex == 3)
+                {
+                    _pnlFormat.Visible = true;
+                    _chkEnableFormat.Checked = true;
+                    UpdateToggleButtonTexts();
+                }
+                UpdateModeControls();
+                RebuildQuickExamples();
+                _valTimer.Stop();
+                _valTimer.Start();
+            };
+
+            topScroll.Controls.Add(stack);
+            _splitSearch.Panel1.Controls.Add(topScroll);
+
+            // --- BOTTOM PANEL (OwnerDraw Results Card) ---
+            var resCard = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = ColCard,
+                Padding = SP(10, 8, 10, 9)
+            };
+            resCard.Paint += (s, e) => e.Graphics.DrawRectangle(_penBorder, 0, 0, resCard.Width - 1, resCard.Height - 1);
+
+            var resHdr = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = Math.Max(S(30), _lineH + S(10)),
+                ColumnCount = 3,
+                BackColor = ColCard,
+                Margin = Padding.Empty
+            };
+            resHdr.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            resHdr.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            resHdr.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _lblCount = new Label
+            {
+                Text = "暂无匹配结果",
+                Dock = DockStyle.Fill,
+                ForeColor = ColMuted,
+                Font = _fontSmallBold,
+                UseMnemonic = false,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft
+            };
+            _btnPrev = MakeBtn("▲", "default", 24); _btnPrev.Dock = DockStyle.None; _btnPrev.Width = S(32); _btnPrev.Margin = SP(2, 2, 2, 2);
+            _btnNext = MakeBtn("▼", "default", 24); _btnNext.Dock = DockStyle.None; _btnNext.Width = S(32); _btnNext.Margin = SP(2, 2, 0, 2);
+            _btnPrev.Click += (s, e) => StepMatch(-1);
+            _btnNext.Click += (s, e) => StepMatch(1);
+            resHdr.Controls.Add(_lblCount, 0, 0);
+            resHdr.Controls.Add(_btnPrev, 1, 0);
+            resHdr.Controls.Add(_btnNext, 2, 0);
+
+            var lvWrap = new Panel { Dock = DockStyle.Fill, BackColor = ColCard };
+            _rowImgList = new ImageList { ImageSize = new Size(1, Math.Max(S(24), _lineH + S(8))) };
+            _lvResults = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = false,
+                GridLines = false,
+                HideSelection = false,
+                OwnerDraw = true,
+                ShowItemToolTips = true,
+                SmallImageList = _rowImgList,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = ColCard,
+                Font = _fontBase,
+                AccessibleName = "Search Results"
+            };
+            _lvResults.Columns.Add("位置", S(80));
+            _lvResults.Columns.Add("页码", S(44));
+            _lvResults.Columns.Add("命中与上下文", S(240));
+            _lvResults.DrawColumnHeader += OnDrawResultsHeader;
+            _lvResults.DrawItem += (s, e) => { };
+            _lvResults.DrawSubItem += OnDrawResultsSubItem;
+            _lvResults.SelectedIndexChanged += (s, e) =>
+            {
+                if (_lvResults.SelectedIndices.Count > 0) JumpToMatch(_lvResults.SelectedIndices[0]);
+            };
+            _lvResults.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter && _lvResults.SelectedIndices.Count > 0)
+                {
+                    e.SuppressKeyPress = true;
+                    JumpToMatch(_lvResults.SelectedIndices[0]);
+                }
+            };
+            _lvResults.SizeChanged += (s, e) => ResizeResultColumns();
+
+            _lblEmptyResults = new Label
+            {
+                Text = "① 选择模式或点上方一键示例  ② 按 Enter 搜索文档\r\n③ 点击命中精准跳转，支持原位替换、批量提取与标注",
+                Location = new Point(S(8), _lineH + S(18)),
+                Size = new Size(S(320), S(80)),
+                BackColor = ColCard,
+                ForeColor = ColMuted,
+                Font = _fontSmall,
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+
+            _lvResults.Controls.Add(_lblEmptyResults);
+            lvWrap.Controls.Add(_lvResults);
+
+            resCard.Controls.Add(lvWrap);
+            resCard.Controls.Add(resHdr);
+            _splitSearch.Panel2.Controls.Add(resCard);
+
+            page.Controls.Add(_splitSearch);
+            return page;
+        }
+
+        private void RebuildQuickExamples()
+        {
+            if (_pnlQuickExamples == null || _pnlQuickExamples.IsDisposed) return;
+            _pnlQuickExamples.SuspendLayout();
+            try
+            {
+                while (_pnlQuickExamples.Controls.Count > 0)
+                {
+                    var c = _pnlQuickExamples.Controls[0];
+                    _pnlQuickExamples.Controls.RemoveAt(0);
+                    c.Dispose();
+                }
+                int m = _cboMode.SelectedIndex;
+                var lblPrefix = new Label
+                {
+                    Text = _isZh ? "试试点选:" : "Try:",
+                    AutoSize = true,
+                    ForeColor = ColMuted,
+                    Font = _fontSmall,
+                    UseMnemonic = false,
+                    Margin = SP(0, 5, 4, 2)
+                };
+                _pnlQuickExamples.Controls.Add(lblPrefix);
+
+                if (m == 0)
+                {
+                    string[,] exs = {
+                        { _isZh ? "金额 \\money" : "Money \\money", @"\money" },
+                        { _isZh ? "日期 \\date" : "Date \\date", @"\date" },
+                        { _isZh ? "手机 \\phone" : "Phone \\phone", @"\phone" },
+                        { _isZh ? "条款 \\clause" : "Clause \\clause", @"\clause" }
+                    };
+                    for (int i = 0; i < exs.GetLength(0); i++)
+                    {
+                        string q = exs[i, 1];
+                        var b = MakeBtn(exs[i, 0], "example", 23);
+                        b.Click += (s, e) => { _txtQuery.Text = q; if (_adapter != null) RunSearch(); };
+                        _pnlQuickExamples.Controls.Add(b);
+                    }
+                }
+                else if (m == 1)
+                {
+                    string[,] exs = {
+                        { _isZh ? "合同 AND 违约" : "termA AND termB", _isZh ? "合同 AND 违约" : "contract AND clause" },
+                        { _isZh ? "甲方 NEAR/10 赔偿" : "alpha NEAR/10 beta", _isZh ? "甲方 NEAR/10 赔偿" : "party NEAR/10 liability" },
+                        { _isZh ? "预算 NOT 草案" : "budget NOT draft", _isZh ? "预算 NOT 草案" : "budget NOT draft" }
+                    };
+                    for (int i = 0; i < exs.GetLength(0); i++)
+                    {
+                        string q = exs[i, 1];
+                        var b = MakeBtn(exs[i, 0], "example", 23);
+                        b.Click += (s, e) => { _txtQuery.Text = q; _txtQuery.Focus(); };
+                        _pnlQuickExamples.Controls.Add(b);
+                    }
+                }
+                else if (m == 2)
+                {
+                    var tip = new Label
+                    {
+                        Text = _isZh ? "支持简繁同搜、全半角忽略、1~2 字拼写容错（点下方“搜索选项”调距离）" : "SC/TC equiv, full/half-width & typo tolerance (adjust distance in Options)",
+                        AutoSize = true,
+                        ForeColor = ColBlue,
+                        Font = _fontSmall,
+                        UseMnemonic = false,
+                        Margin = SP(0, 5, 0, 2)
+                    };
+                    _pnlQuickExamples.Controls.Add(tip);
+                }
+                else
+                {
+                    var bBold = MakeBtn(_isZh ? "所有加粗" : "All Bold", "example", 23);
+                    bBold.Click += (s, e) => { ResetFormatFilter(); _chkEnableFormat.Checked = true; _cboFmtBold.SelectedIndex = 1; if (_adapter != null) RunSearch(); };
+                    var bRed = MakeBtn(_isZh ? "红色文字" : "Red Text", "example", 23);
+                    bRed.Click += (s, e) => { ResetFormatFilter(); _chkEnableFormat.Checked = true; _txtFmtColor.Text = "#DC2626"; if (_adapter != null) RunSearch(); };
+                    var bHl = MakeBtn(_isZh ? "任意高亮" : "Highlighted", "example", 23);
+                    bHl.Click += (s, e) => { ResetFormatFilter(); _chkEnableFormat.Checked = true; _cboFmtHl.SelectedIndex = 1; if (_adapter != null) RunSearch(); };
+                    _pnlQuickExamples.Controls.Add(bBold);
+                    _pnlQuickExamples.Controls.Add(bRed);
+                    _pnlQuickExamples.Controls.Add(bHl);
+                }
+            }
+            finally { _pnlQuickExamples.ResumeLayout(true); }
+        }
+
+        private void OnDrawResultsHeader(object sender, DrawListViewColumnHeaderEventArgs e)
+        {
+            e.Graphics.FillRectangle(_brHdrBg, e.Bounds);
+            e.Graphics.DrawLine(_penBorder, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+            var textRect = new Rectangle(e.Bounds.X + S(4), e.Bounds.Y, Math.Max(1, e.Bounds.Width - S(8)), e.Bounds.Height);
+            TextRenderer.DrawText(e.Graphics, e.Header.Text, _fontSmallBold, textRect, ColMuted,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        private void OnDrawResultsSubItem(object sender, DrawListViewSubItemEventArgs e)
+        {
+            bool sel = e.Item.Selected;
+            Brush bg = sel ? _brSelBg : ((e.ItemIndex % 2 == 1) ? _brZebraBg : _brCardBg);
+            e.Graphics.FillRectangle(bg, e.Bounds);
+            e.Graphics.DrawLine(_penBorder, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+
+            var rect = new Rectangle(e.Bounds.X + S(4), e.Bounds.Y, Math.Max(1, e.Bounds.Width - S(8)), e.Bounds.Height);
+            if (e.ColumnIndex == 0)
+            {
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmallBold, rect, sel ? ColBlue : ColText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                return;
+            }
+            if (e.ColumnIndex == 1)
+            {
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmall, rect, ColMuted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                return;
+            }
+
+            var m = e.Item.Tag as Dictionary<string, object>;
+            if (m == null)
+            {
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontBase, rect, ColText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                return;
+            }
+
+            string before = CleanSnippet(m.ContainsKey("before") ? Convert.ToString(m["before"]) : "");
+            string hit = CleanSnippet(m.ContainsKey("matchText") ? Convert.ToString(m["matchText"]) : "");
+            string after = CleanSnippet(m.ContainsKey("after") ? Convert.ToString(m["after"]) : "");
+            if (before.Length > 18) before = "…" + before.Substring(before.Length - 18);
+
+            TextFormatFlags measureFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+            int x = rect.Left;
+            int maxR = rect.Right;
+            int yMid = rect.Top + (rect.Height - _lineH) / 2;
+
+            if (!string.IsNullOrEmpty(before) && x < maxR)
+            {
+                Size szB = TextRenderer.MeasureText(e.Graphics, before, _fontBase, new Size(maxR - x, rect.Height), measureFlags);
+                int wB = Math.Min(szB.Width, maxR - x);
+                TextRenderer.DrawText(e.Graphics, before, _fontBase, new Rectangle(x, rect.Top, wB, rect.Height), ColMuted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += wB;
+            }
+
+            if (!string.IsNullOrEmpty(hit) && x < maxR)
+            {
+                Size szH = TextRenderer.MeasureText(e.Graphics, hit, _fontBold, new Size(Math.Max(1, maxR - x - S(4)), rect.Height), measureFlags);
+                int pillPad = S(3);
+                int wH = Math.Min(szH.Width + pillPad * 2, maxR - x);
+                var pillRect = new Rectangle(x, Math.Max(rect.Top + S(2), yMid - S(1)), Math.Max(1, wH), Math.Min(rect.Height - S(4), _lineH + S(2)));
+                e.Graphics.FillRectangle(_brMatchPill, pillRect);
+                TextRenderer.DrawText(e.Graphics, hit, _fontBold, new Rectangle(pillRect.X + pillPad, rect.Top, Math.Max(1, pillRect.Width - pillPad), rect.Height), ColPillText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += wH + S(2);
+            }
+
+            if (!string.IsNullOrEmpty(after) && x < maxR)
+            {
+                TextRenderer.DrawText(e.Graphics, after, _fontBase, new Rectangle(x, rect.Top, Math.Max(1, maxR - x), rect.Height), ColText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        private static string CleanSnippet(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            return s.Replace("\r", " ").Replace("\n", " ").Replace("\v", " ").Replace("\t", " ");
+        }
+
+        private string FormatLocationForUi(string raw)
+        {
+            if (_isZh || string.IsNullOrEmpty(raw)) return raw ?? "";
+            return raw
+                .Replace("正文 ", "Body ")
+                .Replace("选区 ", "Sel ")
+                .Replace("表", "Tbl")
+                .Replace("页眉 ", "Hdr ")
+                .Replace("页脚 ", "Ftr ")
+                .Replace("文本框 ", "Box ")
+                .Replace("脚注 ", "Fn ")
+                .Replace("尾注 ", "En ");
+        }
+
+        private void StepMatch(int delta)
+        {
+            if (_lvResults.Items.Count == 0) return;
+            int cur = _lvResults.SelectedIndices.Count > 0 ? _lvResults.SelectedIndices[0] : -1;
+            int next = (cur + delta + _lvResults.Items.Count) % _lvResults.Items.Count;
+            _lvResults.SelectedIndices.Clear();
+            _lvResults.Items[next].Selected = true;
+            _lvResults.Items[next].Focused = true;
+            _lvResults.Items[next].EnsureVisible();
+        }
+
+        private void PopulateModeCombo(int selectIdx)
+        {
+            _bindingUi = true;
+            try
+            {
+                _cboMode.Items.Clear();
+                if (_isZh) _cboMode.Items.AddRange(new object[] { "正则 + 宏", "布尔 / NEAR 邻近", "宽松 / 模糊", "仅按格式查找" });
+                else _cboMode.Items.AddRange(new object[] { "Regex + Macros", "Boolean / NEAR", "Loose / Fuzzy", "Format Only" });
+                _cboMode.SelectedIndex = Math.Max(0, Math.Min(_cboMode.Items.Count - 1, selectIdx));
+            }
+            finally { _bindingUi = false; }
+        }
+
+        private void PopulateFuzzyCombo(int selectIdx)
+        {
+            _bindingUi = true;
+            try
+            {
+                _cboFuzzyDist.Items.Clear();
+                if (_isZh) _cboFuzzyDist.Items.AddRange(new object[] { "0 (精确)", "1 (允许 1 字符差异)", "2 (允许 2 字符差异)" });
+                else _cboFuzzyDist.Items.AddRange(new object[] { "0 (Exact)", "1 (Allow 1 edit)", "2 (Allow 2 edits)" });
+                _cboFuzzyDist.SelectedIndex = Math.Max(0, Math.Min(_cboFuzzyDist.Items.Count - 1, selectIdx));
+            }
+            finally { _bindingUi = false; }
+        }
+
+        private void PopulateFormatCombos(int bIdx, int iIdx, int uIdx, int hlIdx)
+        {
+            _bindingUi = true;
+            try
+            {
+                FillTri(_cboFmtBold, _isZh ? "加粗" : "Bold", bIdx);
+                FillTri(_cboFmtItalic, _isZh ? "斜体" : "Italic", iIdx);
+                FillTri(_cboFmtUnderline, _isZh ? "下划线" : "Underline", uIdx);
+                if (_cboFmtHl != null) PopulateHighlightCombo(hlIdx);
+            }
+            finally { _bindingUi = false; }
+        }
+
+        private void PopulateHighlightCombo(int selectIdx)
+        {
+            _cboFmtHl.Items.Clear();
+            if (_isZh) _cboFmtHl.Items.AddRange(new object[] { "高亮: 不限", "任意高亮", "无高亮", "黄色高亮" });
+            else _cboFmtHl.Items.AddRange(new object[] { "HL: Any", "Highlighted", "No Highlight", "Yellow" });
+            _cboFmtHl.SelectedIndex = Math.Max(0, Math.Min(_cboFmtHl.Items.Count - 1, selectIdx));
+        }
+
+        private void FillTri(ComboBox c, string label, int idx)
+        {
+            c.Items.Clear();
+            if (_isZh) c.Items.AddRange(new object[] { label + ": 不限", label + ": 是", label + ": 否" });
+            else c.Items.AddRange(new object[] { label + ": Any", label + ": Yes", label + ": No" });
+            c.SelectedIndex = Math.Max(0, Math.Min(2, idx));
+        }
+
+        private void ResetFormatFilter()
+        {
+            PopulateFormatCombos(0, 0, 0, 0);
+            _txtFmtColor.Text = "";
+            _txtFmtStyle.Text = "";
+            _txtFmtFont.Text = "";
+            _txtFmtMinSz.Text = "";
+            _txtFmtMaxSz.Text = "";
+            SetStatus(_isZh ? "已重置格式过滤条件" : "Format filter reset");
+        }
+
+        private void UpdateModeControls()
+        {
+            int m = _cboMode.SelectedIndex;
+            bool isRegex = m == 0;
+            bool isBool = m == 1;
+            bool isFuzzy = m == 2;
+            bool isFmtOnly = m == 3;
+
+            _txtQuery.Enabled = !isFmtOnly;
+            _txtQuery.BackColor = isFmtOnly ? Color.FromArgb(241, 245, 249) : Color.White;
+            _lblQueryPlaceholder.Visible = !isFmtOnly && string.IsNullOrEmpty(_txtQuery.Text);
+            _lblQueryPlaceholder.Text = isRegex
+                ? (_isZh ? "输入关键词、正则或点击下方一键示例（如 \\money / \\date）..." : "Type keyword, regex, or click an example below (e.g. \\money)...")
+                : (isBool
+                    ? (_isZh ? "例：(甲方 OR 乙方) AND (违约 NEAR/10 赔偿) NOT 草案" : "e.g. (alpha OR beta) AND (term NEAR/10 value) NOT draft")
+                    : (_isZh ? "输入关键词，自动支持简繁同搜、全半角与拼写容错..." : "Type keywords (supports SC/TC equiv, width & typo tolerance)..."));
+
+            _btnToggleMacros.Enabled = isRegex;
+            if (!isRegex && _pnlMacros.Visible) { _pnlMacros.Visible = false; UpdateToggleButtonTexts(); }
+
+            _chkMultiline.Enabled = isRegex;
+            _chkIgnoreCase.Enabled = !isFmtOnly;
+            _chkFullHalf.Enabled = isFuzzy;
+            _chkPuncSpace.Enabled = isFuzzy;
+            _chkScTc.Enabled = isBool || isFuzzy;
+            _cboFuzzyDist.Enabled = isFuzzy;
+            _lblFuzzyDist.ForeColor = isFuzzy ? ColMuted : Color.FromArgb(148, 163, 184);
+        }
+
+        private void ValidateQueryLive()
+        {
+            if (IsDisposed || _cboMode.SelectedIndex == 3)
+            {
+                if (_lblQueryHint != null) _lblQueryHint.Visible = false;
+                return;
+            }
+            string q = _txtQuery.Text;
+            if (string.IsNullOrWhiteSpace(q))
+            {
+                _txtQuery.BackColor = Color.White;
+                _lblQueryHint.Visible = false;
+                return;
+            }
+            try
+            {
+                var opts = new Dictionary<string, object>
+                {
+                    { "mode", CurrentModeKey() },
+                    { "query", q },
+                    { "ignoreCase", _chkIgnoreCase.Checked },
+                    { "multiline", _chkMultiline.Checked },
+                    { "ignoreFullHalf", _chkFullHalf.Checked },
+                    { "ignorePuncSpace", _chkPuncSpace.Checked },
+                    { "scTcEquiv", _chkScTc.Checked },
+                    { "fuzzyDistance", _cboFuzzyDist.SelectedIndex }
+                };
+                var res = RustCoreBridge.Invoke("validate_query", new Dictionary<string, object> { { "options", opts } }) as Dictionary<string, object>;
+                if (res == null) return;
+                bool valid = res.ContainsKey("valid") && Convert.ToBoolean(res["valid"]);
+                string err = res.ContainsKey("error") && res["error"] != null ? Convert.ToString(res["error"]) : "";
+                string expanded = res.ContainsKey("expanded") && res["expanded"] != null ? Convert.ToString(res["expanded"]) : "";
+
+                if (!valid)
+                {
+                    _txtQuery.BackColor = ColDangerBg;
+                    _lblQueryHint.ForeColor = ColDanger;
+                    _lblQueryHint.Text = (_isZh ? "✕ 语法错误: " : "✕ Syntax error: ") + err;
+                    _lblQueryHint.Visible = true;
+                }
+                else
+                {
+                    _txtQuery.BackColor = Color.White;
+                    if (!string.IsNullOrEmpty(expanded) && expanded != q && _cboMode.SelectedIndex == 0)
+                    {
+                        string preview = expanded.Length > 72 ? expanded.Substring(0, 72) + "…" : expanded;
+                        _lblQueryHint.ForeColor = ColBlue;
+                        _lblQueryHint.Text = (_isZh ? "✓ 宏已展开: " : "✓ Expanded: ") + preview;
+                        _lblQueryHint.Visible = true;
+                    }
+                    else
+                    {
+                        _lblQueryHint.Visible = false;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private Panel BuildBatchPage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10) };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, BackColor = ColBg };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 42F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 58F));
+
+            var r1 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 5) };
+            r1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            r1.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _cboProfiles = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 3, 6, 3) };
+            var btnDelP = MakeBtn("删除方案", "danger", 29); btnDelP.Dock = DockStyle.None; btnDelP.Width = S(86); btnDelP.Margin = Padding.Empty;
+            btnDelP.Click += (s, e) => DeleteBatchProfile();
+            _cboProfiles.SelectedIndexChanged += (s, e) => LoadSelectedBatchProfile();
+            r1.Controls.Add(_cboProfiles, 0, 0);
+            r1.Controls.Add(btnDelP, 1, 0);
+
+            var r2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 5) };
+            r2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            r2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _txtProfileName = new TextBox { Dock = DockStyle.Fill, Margin = SP(0, 3, 6, 3) };
+            var btnSaveP = MakeBtn("保存方案", "default", 29); btnSaveP.Dock = DockStyle.None; btnSaveP.Width = S(86); btnSaveP.Margin = Padding.Empty;
+            btnSaveP.Click += (s, e) => SaveBatchProfile();
+            r2.Controls.Add(_txtProfileName, 0, 0);
+            r2.Controls.Add(btnSaveP, 1, 0);
+
+            var batchHintRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 2) };
+            batchHintRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            batchHintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var lblHint = MakeFieldLabel("每行一条规则：正则 => 替换文本（# 注释，字面请写 \\=>）");
+            _wrapLabels.Add(lblHint);
+            batchHintRow.Controls.Add(lblHint, 0, 0);
+            batchHintRow.Controls.Add(MakeFeatureHelpBtn("batch"), 1, 0);
+
+            _txtBatchRules = new TextBox { Multiline = true, Dock = DockStyle.Fill, Font = _fontMono, ScrollBars = ScrollBars.Both, BorderStyle = BorderStyle.FixedSingle, Margin = SP(0, 2, 0, 6) };
+
+            var act = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 2, Margin = SP(0, 0, 0, 6) };
+            act.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            act.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            var btnPre = MakeBtn("预演命中结果", "default", 32); btnPre.Click += (s, e) => PreviewBatchRules();
+            _btnRunBatch = MakeBtn(" 一键执行批量清洗", "primary", 32); ApplyBtnIcon(_btnRunBatch, "play", Color.White); _btnRunBatch.Click += (s, e) => RunBatchRules();
+            var btnExp = MakeBtn("导出 JSON 方案", "default", 28); btnExp.Click += (s, e) => ExportBatchProfiles();
+            var btnImp = MakeBtn("导入 JSON 方案", "default", 28); btnImp.Click += (s, e) => ImportBatchProfiles();
+            act.Controls.Add(btnPre, 0, 0);
+            act.Controls.Add(_btnRunBatch, 1, 0);
+            act.Controls.Add(btnExp, 0, 1);
+            act.Controls.Add(btnImp, 1, 1);
+
+            _lblBatchReportHdr = MakeFieldLabel("预演具体命中结果（点击可跳转定位）");
+            _lblBatchSummaryLine = new Label
+            {
+                Text = "点击「预演命中结果」可查看每条规则的具体命中内容与替换前后对比。",
+                AutoSize = true,
+                ForeColor = ColMuted,
+                Font = _fontSmall,
+                UseMnemonic = false,
+                Margin = SP(0, 0, 0, 4)
+            };
+            _wrapLabels.Add(_lblBatchSummaryLine);
+
+            _batchImgList = new ImageList { ImageSize = new Size(1, Math.Max(S(24), _lineH + S(8))) };
+            _lvBatchPreview = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = false,
+                HideSelection = false,
+                OwnerDraw = true,
+                ShowItemToolTips = true,
+                SmallImageList = _batchImgList,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = ColCard,
+                Font = _fontBase,
+                AccessibleName = "Batch Preview Results"
+            };
+            _lvBatchPreview.Columns.Add("规则", S(42));
+            _lvBatchPreview.Columns.Add("位置", S(76));
+            _lvBatchPreview.Columns.Add("原文命中 ──▶ 替换后预览", S(240));
+            _lvBatchPreview.DrawColumnHeader += OnDrawResultsHeader;
+            _lvBatchPreview.DrawItem += (s, e) => { };
+            _lvBatchPreview.DrawSubItem += OnDrawBatchPreviewSubItem;
+            _lvBatchPreview.SelectedIndexChanged += (s, e) =>
+            {
+                if (_lvBatchPreview.SelectedIndices.Count > 0)
+                    JumpToBatchPreviewItem(_lvBatchPreview.SelectedIndices[0]);
+            };
+            _lvBatchPreview.SizeChanged += (s, e) => ResizeBatchPreviewColumns();
+
+            _lblBatchEmpty = new Label
+            {
+                Text = "暂无预演结果\r\n点击上方「预演命中结果」查看每条规则的具体命中与替换对比",
+                Location = new Point(S(8), _lineH + S(16)),
+                Size = new Size(S(300), S(60)),
+                BackColor = ColCard,
+                ForeColor = ColMuted,
+                Font = _fontSmall,
+                UseMnemonic = false,
+                TextAlign = ContentAlignment.MiddleCenter
+            };
+            _lvBatchPreview.Controls.Add(_lblBatchEmpty);
+
+            layout.Controls.Add(r1, 0, 0);
+            layout.Controls.Add(r2, 0, 1);
+            layout.Controls.Add(batchHintRow, 0, 2);
+            layout.Controls.Add(_txtBatchRules, 0, 3);
+            layout.Controls.Add(act, 0, 4);
+            layout.Controls.Add(_lblBatchReportHdr, 0, 5);
+            layout.Controls.Add(_lblBatchSummaryLine, 0, 6);
+            layout.Controls.Add(_lvBatchPreview, 0, 7);
+            page.Controls.Add(layout);
+            return page;
+        }
+
+        private void OnDrawBatchPreviewSubItem(object sender, DrawListViewSubItemEventArgs e)
+        {
+            bool sel = e.Item.Selected;
+            Brush bg = sel ? _brSelBg : ((e.ItemIndex % 2 == 1) ? _brZebraBg : _brCardBg);
+            e.Graphics.FillRectangle(bg, e.Bounds);
+            e.Graphics.DrawLine(_penBorder, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+
+            var rect = new Rectangle(e.Bounds.X + S(4), e.Bounds.Y, Math.Max(1, e.Bounds.Width - S(8)), e.Bounds.Height);
+            if (e.ColumnIndex == 0)
+            {
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmallBold, rect, ColBlue,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                return;
+            }
+            if (e.ColumnIndex == 1)
+            {
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmall, rect, ColMuted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                return;
+            }
+
+            var d = e.Item.Tag as Dictionary<string, object>;
+            if (d == null)
+            {
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontBase, rect, ColText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                return;
+            }
+
+            string oldTxt = CleanSnippet(d.ContainsKey("matchText") ? Convert.ToString(d["matchText"]) : "");
+            string newTxt = CleanSnippet(d.ContainsKey("newText") ? Convert.ToString(d["newText"]) : "");
+            bool isDelete = string.IsNullOrEmpty(newTxt);
+            string displayNew = isDelete ? (_isZh ? "(删除)" : "(delete)") : newTxt;
+
+            TextFormatFlags mf = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+            int x = rect.Left;
+            int maxR = rect.Right;
+            int yMid = rect.Top + (rect.Height - _lineH) / 2;
+            int pad = S(3);
+
+            // Original match pill (amber)
+            if (x < maxR)
+            {
+                int availHalf = Math.Max(S(30), (maxR - x) / 2 - S(12));
+                Size szOld = TextRenderer.MeasureText(e.Graphics, oldTxt, _fontBold, new Size(availHalf, rect.Height), mf);
+                int wOld = Math.Min(szOld.Width + pad * 2, availHalf);
+                var pr = new Rectangle(x, Math.Max(rect.Top + S(2), yMid - S(1)), Math.Max(1, wOld), Math.Min(rect.Height - S(4), _lineH + S(2)));
+                e.Graphics.FillRectangle(_brMatchPill, pr);
+                TextRenderer.DrawText(e.Graphics, oldTxt, _fontBold, new Rectangle(pr.X + pad, rect.Top, Math.Max(1, pr.Width - pad), rect.Height), ColPillText,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += wOld + S(3);
+            }
+
+            // Arrow
+            if (x < maxR)
+            {
+                string arrow = "→";
+                Size szA = TextRenderer.MeasureText(e.Graphics, arrow, _fontSmallBold, new Size(maxR - x, rect.Height), mf);
+                int wA = Math.Min(szA.Width + S(2), maxR - x);
+                TextRenderer.DrawText(e.Graphics, arrow, _fontSmallBold, new Rectangle(x, rect.Top, wA, rect.Height), ColMuted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                x += wA + S(3);
+            }
+
+            // Replacement preview pill (emerald green or soft red for delete)
+            if (x < maxR)
+            {
+                int rem = maxR - x;
+                Size szNew = TextRenderer.MeasureText(e.Graphics, displayNew, _fontBold, new Size(rem, rect.Height), mf);
+                int wNew = Math.Min(szNew.Width + pad * 2, rem);
+                var pr2 = new Rectangle(x, Math.Max(rect.Top + S(2), yMid - S(1)), Math.Max(1, wNew), Math.Min(rect.Height - S(4), _lineH + S(2)));
+                if (isDelete)
+                {
+                    using (var brDel = new SolidBrush(ColDangerBg)) e.Graphics.FillRectangle(brDel, pr2);
+                    TextRenderer.DrawText(e.Graphics, displayNew, _fontSmallBold, new Rectangle(pr2.X + pad, rect.Top, Math.Max(1, pr2.Width - pad), rect.Height), ColDanger,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                }
+                else
+                {
+                    e.Graphics.FillRectangle(_brNewPill, pr2);
+                    TextRenderer.DrawText(e.Graphics, displayNew, _fontBold, new Rectangle(pr2.X + pad, rect.Top, Math.Max(1, pr2.Width - pad), rect.Height), ColNewPillText,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+                }
+            }
+        }
+
+        private void JumpToBatchPreviewItem(int idx)
+        {
+            if (_adapter == null || idx < 0 || idx >= _batchPreviewItems.Count) return;
+            try
+            {
+                var item = _batchPreviewItems[idx];
+                if (!item.ContainsKey("segmentId")) return;
+                var req = new Dictionary<string, object>
+                {
+                    { "segmentId", item["segmentId"] },
+                    { "start", item["start"] },
+                    { "length", item["length"] },
+                    { "expectedText", item["matchText"] }
+                };
+                _adapter.HandleRpc("doc.selectMatch", req);
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private Panel BuildExtractPage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10) };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, BackColor = ColBg };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var opts = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 5) };
+            opts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            opts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            _chkDedupe = MakeCheck("结果自动去重", false);
+            _chkWithLoc = MakeCheck("附带位置与页码", true);
+            _chkDedupe.CheckedChanged += (s, e) => RefreshExtractPreview();
+            _chkWithLoc.CheckedChanged += (s, e) => RefreshExtractPreview();
+            opts.Controls.Add(_chkDedupe, 0, 0);
+            opts.Controls.Add(_chkWithLoc, 1, 0);
+
+            var btns = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 0, 0, 6) };
+            btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
+            btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
+            btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
+            var btnCopy = MakeBtn(" 复制命中文本", "primary", 32); ApplyBtnIcon(btnCopy, "copy", Color.White);
+            btnCopy.Click += (s, e) =>
+            {
+                if (_matches.Count == 0) { SetStatus(_isZh ? "请先在「搜索替换」页执行搜索" : "Run a search first", true); return; }
+                if (!string.IsNullOrEmpty(_txtExtractPreview.Text))
+                {
+                    try { Clipboard.SetText(_txtExtractPreview.Text); SetStatus(_isZh ? "已复制到剪贴板" : "Copied to clipboard"); }
+                    catch (Exception ex) { SetStatus(ex.Message, true); }
+                }
+            };
+            var btnTxt = MakeBtn(" 导出 TXT", "default", 32); ApplyBtnIcon(btnTxt, "export", ColText); btnTxt.Click += (s, e) => ExportMatchesFile("txt");
+            var btnCsv = MakeBtn(" 导出 CSV", "default", 32); ApplyBtnIcon(btnCsv, "export", ColText); btnCsv.Click += (s, e) => ExportMatchesFile("csv");
+            btns.Controls.Add(btnCopy, 0, 0);
+            btns.Controls.Add(btnTxt, 1, 0);
+            btns.Controls.Add(btnCsv, 2, 0);
+
+            _lblExtractHdr = MakeFieldLabel("命中提取预览");
+            _txtExtractPreview = new TextBox
+            {
+                Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, Font = _fontMonoSmall,
+                ScrollBars = ScrollBars.Both, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle, Margin = SP(0, 2, 0, 6)
+            };
+
+            var annoHdr = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 3) };
+            annoHdr.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            annoHdr.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            annoHdr.Controls.Add(MakeFieldLabel("对全部命中项批量永久标注"), 0, 0);
+            annoHdr.Controls.Add(MakeFeatureHelpBtn("annotate"), 1, 0);
+
+            var anno1 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, RowCount = 2, Margin = SP(0, 0, 0, 5) };
+            anno1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34F));
+            anno1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33F));
+            anno1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33F));
+            var bBold = MakeBtn("批量加粗", "default", 30); bBold.Click += (s, e) => AnnotateAll("bold", null, null);
+            var bRed = MakeBtn("字体标红", "default", 30); bRed.Click += (s, e) => AnnotateAll("color", "#DC2626", null);
+            var bBlue = MakeBtn("字体标蓝", "default", 30); bBlue.Click += (s, e) => AnnotateAll("color", "#2563EB", null);
+            _cboAnnoHlColor = CreateHighlightColorCombo();
+            _cboAnnoHlColor.AccessibleName = "Permanent Highlight Color";
+            _btnAnnoHl = MakeBtn("永久高亮", "default", 30);
+            _btnAnnoHl.Click += (s, e) => AnnotateAll("highlight", SelectedHlColorKey(_cboAnnoHlColor), null);
+            anno1.Controls.Add(bBold, 0, 0);
+            anno1.Controls.Add(bRed, 1, 0);
+            anno1.Controls.Add(bBlue, 2, 0);
+            anno1.Controls.Add(_cboAnnoHlColor, 0, 1);
+            anno1.Controls.Add(_btnAnnoHl, 1, 1);
+            anno1.SetColumnSpan(_btnAnnoHl, 2);
+
+            var anno2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
+            anno2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            anno2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _txtComment = new TextBox { Dock = DockStyle.Fill, Text = "请复核", Margin = SP(0, 3, 6, 3) };
+            _btnAnnoComment = MakeBtn("批量加批注", "primary", 30); _btnAnnoComment.Dock = DockStyle.None; _btnAnnoComment.Width = S(110); _btnAnnoComment.Margin = Padding.Empty;
+            _btnAnnoComment.Click += (s, e) => AnnotateAll("comment", null, _txtComment.Text);
+            anno2.Controls.Add(_txtComment, 0, 0);
+            anno2.Controls.Add(_btnAnnoComment, 1, 0);
+
+            layout.Controls.Add(opts, 0, 0);
+            layout.Controls.Add(btns, 0, 1);
+            layout.Controls.Add(_lblExtractHdr, 0, 2);
+            layout.Controls.Add(_txtExtractPreview, 0, 3);
+            layout.Controls.Add(annoHdr, 0, 4);
+            layout.Controls.Add(anno1, 0, 5);
+            layout.Controls.Add(anno2, 0, 6);
+            page.Controls.Add(layout);
+            return page;
+        }
+
+        private Panel BuildRegexRefPage()
+        {
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10) };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = ColBg };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var lblTip = MakeFieldLabel("正则表达式完整速查表（双击任一行即可直接插入查找框/替换框）");
+            _wrapLabels.Add(lblTip);
+
+            _txtRegexFilter = new TextBox { Dock = DockStyle.Fill, Font = _fontBase, Margin = SP(0, 3, 0, 5), AccessibleName = "Filter Regex Table" };
+            _txtRegexFilter.TextChanged += (s, e) => PopulateRegexRefList();
+
+            var catWrap = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                BackColor = ColBg,
+                Margin = SP(0, 0, 0, 6),
+                Padding = Padding.Empty
+            };
+            string[,] cats = {
+                { "all",     "全部",     "All" },
+                { "combo",   "复合实战", "Recipes" },
+                { "chars",   "字符类",   "Chars" },
+                { "quant",   "量词",     "Repeat" },
+                { "anchor",  "边界",     "Anchors" },
+                { "group",   "分组/前瞻", "Groups" },
+                { "macro",   "内置宏",   "Macros" },
+                { "replace", "替换指令", "Replace" }
+            };
+            for (int i = 0; i < cats.GetLength(0); i++)
+            {
+                string ck = cats[i, 0];
+                var b = MakeBtn(cats[i, 1], "example", 24);
+                b.Tag = ck;
+                b.Click += (s, e) =>
+                {
+                    _activeRegexCat = ck;
+                    UpdateRegexCatStyles();
+                    PopulateRegexRefList();
+                };
+                _regexCatBtns.Add(b);
+                catWrap.Controls.Add(b);
+            }
+
+            _regexImgList = new ImageList { ImageSize = new Size(1, Math.Max(S(24), _lineH + S(7))) };
+            _lvRegexRef = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                MultiSelect = false,
+                GridLines = true,
+                HideSelection = false,
+                ShowItemToolTips = true,
+                SmallImageList = _regexImgList,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = ColCard,
+                Font = _fontSmall,
+                AccessibleName = "Regex Reference Table"
+            };
+            _lvRegexRef.Columns.Add("语法", S(74));
+            _lvRegexRef.Columns.Add("说明", S(170));
+            _lvRegexRef.Columns.Add("示例", S(130));
+            _lvRegexRef.DoubleClick += (s, e) => InsertSelectedRegexRef(false);
+            _lvRegexRef.SizeChanged += (s, e) => ResizeRegexRefColumns();
+
+            var botRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 6, 0, 0) };
+            botRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            botRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            _btnInsertRegexQuery = MakeBtn("插入到查找框", "primary", 31);
+            _btnInsertRegexQuery.Click += (s, e) => InsertSelectedRegexRef(true, false);
+            _btnInsertRegexReplace = MakeBtn("插入到替换框", "default", 31);
+            _btnInsertRegexReplace.Click += (s, e) => InsertSelectedRegexRef(true, true);
+            botRow.Controls.Add(_btnInsertRegexQuery, 0, 0);
+            botRow.Controls.Add(_btnInsertRegexReplace, 1, 0);
+
+            layout.Controls.Add(lblTip, 0, 0);
+            layout.Controls.Add(_txtRegexFilter, 0, 1);
+            layout.Controls.Add(catWrap, 0, 2);
+            layout.Controls.Add(_lvRegexRef, 0, 3);
+            layout.Controls.Add(botRow, 0, 4);
+            page.Controls.Add(layout);
+
+            UpdateRegexCatStyles();
+            PopulateRegexRefList();
+            return page;
+        }
+
+        private void UpdateRegexCatStyles()
+        {
+            string[,] cats = {
+                { "all",     "全部",     "All" },
+                { "combo",   "复合实战", "Recipes" },
+                { "chars",   "字符类",   "Chars" },
+                { "quant",   "量词",     "Repeat" },
+                { "anchor",  "边界",     "Anchors" },
+                { "group",   "分组/前瞻", "Groups" },
+                { "macro",   "内置宏",   "Macros" },
+                { "replace", "替换指令", "Replace" }
+            };
+            for (int i = 0; i < _regexCatBtns.Count && i < cats.GetLength(0); i++)
+            {
+                var b = _regexCatBtns[i];
+                string ck = cats[i, 0];
+                b.Text = _isZh ? cats[i, 1] : cats[i, 2];
+                bool active = _activeRegexCat == ck;
+                b.BackColor = active ? ColBlue : Color.White;
+                b.ForeColor = active ? Color.White : ColText;
+                b.FlatAppearance.BorderColor = active ? ColBlue : ColBorder;
+            }
+        }
+
+        private void PopulateRegexRefList()
+        {
+            if (_lvRegexRef == null || _lvRegexRef.IsDisposed) return;
+            string kw = (_txtRegexFilter != null ? _txtRegexFilter.Text : "").Trim().ToLowerInvariant();
+            _lvRegexRef.BeginUpdate();
+            _lvRegexRef.Items.Clear();
+            int rowIdx = 0;
+            Action<string, string, string, string> addRow = (cat, tok, desc, ex) =>
+            {
+                if (_activeRegexCat != "all" && cat != _activeRegexCat) return;
+                if (!string.IsNullOrEmpty(kw))
+                {
+                    if (tok.ToLowerInvariant().IndexOf(kw) < 0
+                        && desc.ToLowerInvariant().IndexOf(kw) < 0
+                        && ex.ToLowerInvariant().IndexOf(kw) < 0)
+                        return;
+                }
+                Color rowBg = (rowIdx++ % 2 == 1) ? Color.FromArgb(249, 251, 254) : ColCard;
+                var lvi = new ListViewItem(tok)
+                {
+                    Tag = cat + "|" + tok,
+                    Font = _fontMonoSmall,
+                    ForeColor = cat == "combo" ? Color.FromArgb(109, 40, 217) : ColBlue,
+                    BackColor = rowBg,
+                    UseItemStyleForSubItems = false,
+                    ToolTipText = tok + "  —  " + desc + "\r\n" + ex
+                };
+                lvi.SubItems.Add(desc, ColText, rowBg, _fontSmall);
+                lvi.SubItems.Add(ex, ColMuted, rowBg, _fontMonoSmall);
+                _lvRegexRef.Items.Add(lvi);
+            };
+
+            if (_activeRegexCat == "combo")
+            {
+                for (int i = 0; i < RegexComboItems.GetLength(0); i++)
+                    addRow("combo", _isZh ? RegexComboItems[i, 0] : RegexComboItems[i, 1], _isZh ? RegexComboItems[i, 2] : RegexComboItems[i, 3], _isZh ? RegexComboItems[i, 4] : RegexComboItems[i, 5]);
+            }
+            else
+            {
+                for (int i = 0; i < RegexRefItems.GetLength(0); i++)
+                    addRow(RegexRefItems[i, 0], RegexRefItems[i, 1], _isZh ? RegexRefItems[i, 2] : RegexRefItems[i, 3], _isZh ? RegexRefItems[i, 4] : RegexRefItems[i, 5]);
+                if (_activeRegexCat == "all")
+                {
+                    for (int i = 0; i < RegexComboItems.GetLength(0); i++)
+                        addRow("combo", _isZh ? RegexComboItems[i, 0] : RegexComboItems[i, 1], _isZh ? RegexComboItems[i, 2] : RegexComboItems[i, 3], _isZh ? RegexComboItems[i, 4] : RegexComboItems[i, 5]);
+                }
+            }
+            _lvRegexRef.EndUpdate();
+        }
+
+        private void InsertSelectedRegexRef(bool explicitTarget, bool toReplace = false)
+        {
+            if (_lvRegexRef == null || _lvRegexRef.SelectedIndices.Count == 0)
+            {
+                SetStatus(_isZh ? "请先在表格中选中一条语法" : "Select a regex row first", true);
+                return;
+            }
+            string tag = Convert.ToString(_lvRegexRef.SelectedItems[0].Tag) ?? "";
+            int sep = tag.IndexOf('|');
+            string cat = sep > 0 ? tag.Substring(0, sep) : "";
+            string tok = sep >= 0 ? tag.Substring(sep + 1) : tag;
+            bool goReplace = explicitTarget ? toReplace : (cat == "replace");
+
+            SelectPage(0);
+            if (goReplace)
+            {
+                int pos = _txtReplace.SelectionStart;
+                int len = _txtReplace.SelectionLength;
+                string cur = _txtReplace.Text;
+                _txtReplace.Text = cur.Substring(0, pos) + tok + cur.Substring(pos + len);
+                _txtReplace.SelectionStart = pos + tok.Length;
+                _txtReplace.Focus();
+                SetStatus((_isZh ? "已插入替换框: " : "Inserted to Replace: ") + tok);
+            }
+            else
+            {
+                if (_cboMode.SelectedIndex != 0) _cboMode.SelectedIndex = 0;
+                InsertQueryToken(tok);
+                SetStatus((_isZh ? "已插入查找框: " : "Inserted to Query: ") + tok);
+            }
+        }
+
+        private void InitDefaults()
+        {
+            try
+            {
+                var macroInfo = RustCoreBridge.Invoke("get_macros", null) as Dictionary<string, object>;
+                if (macroInfo != null && macroInfo.ContainsKey("templates"))
+                {
+                    var templates = macroInfo["templates"] as IEnumerable;
+                    if (templates != null)
+                    {
+                        foreach (var obj in templates)
+                        {
+                            var d = obj as Dictionary<string, object>;
+                            if (d != null) _templateDefs.Add(d);
+                        }
+                    }
+                    PopulateTemplatesCombo();
+                    _cboTemplates.SelectedIndexChanged += (s, e) =>
+                    {
+                        if (_bindingUi) return;
+                        int i = _cboTemplates.SelectedIndex - 1;
+                        if (i >= 0 && i < _templateDefs.Count)
+                        {
+                            _cboMode.SelectedIndex = 0;
+                            _txtQuery.Text = Convert.ToString(_templateDefs[i]["query"]);
+                            _txtQuery.Focus();
+                        }
+                    };
+                }
+            }
+            catch { }
+
+            _batchProfiles.Add(new Dictionary<string, object>
+            {
+                { "name", DefaultBatchNameZh },
+                { "rulesText", DefaultBatchRulesZh }
+            });
+            RefreshBatchProfileCombo();
+            RefreshSavedCombo();
+            RefreshExtractPreview();
+            ApplyCueBanners();
+        }
+
+        private void ApplyCueBanners()
+        {
+            UiDpi.SetCueBanner(_txtReplace, _isZh ? "留空表示删除命中文本..." : "Leave empty to delete match...");
+            UiDpi.SetCueBanner(_txtFmtColor, _isZh ? "#DC2626 或 COLORED" : "#DC2626 or COLORED");
+            UiDpi.SetCueBanner(_txtFmtStyle, _isZh ? "如 标题 1" : "e.g. Heading 1");
+            UiDpi.SetCueBanner(_txtFmtFont, _isZh ? "如 微软雅黑" : "e.g. Calibri");
+            UiDpi.SetCueBanner(_txtFmtMinSz, _isZh ? "如 12" : "e.g. 12");
+            UiDpi.SetCueBanner(_txtFmtMaxSz, _isZh ? "如 24" : "e.g. 24");
+            UiDpi.SetCueBanner(_txtProfileName, _isZh ? "输入方案名称..." : "Profile name...");
+            UiDpi.SetCueBanner(_txtComment, _isZh ? "输入批注内容..." : "Comment text...");
+            UiDpi.SetCueBanner(_txtRegexFilter, _isZh ? "筛选语法或用途（如：数字 / 边界 / 分组 / 金额 / 替换）..." : "Filter syntax or meaning (e.g. digit / boundary / group / money)...");
+        }
+
+        private void UpdateToolTips()
+        {
+            _toolTip.SetToolTip(_btnLang, _isZh ? "切换中文 / English 界面" : "Switch Chinese / English UI");
+            _toolTip.SetToolTip(_btnOpenLog, _isZh ? "打开插件诊断日志目录" : "Open diagnostic logs folder");
+            _toolTip.SetToolTip(_btnToggleMacros, _isZh ? "展开或收起常用正则表达式快捷宏" : "Toggle regex macro chips");
+            if (_btnOpenRegexRef != null) _toolTip.SetToolTip(_btnOpenRegexRef, _isZh ? "打开完整正则语法速查表（支持搜索与一键插入）" : "Open full Regex syntax reference table");
+            foreach (var kv in _ctxHelpBtns)
+                _toolTip.SetToolTip(kv.Value, GetFeatureHelpTooltip(kv.Key));
+            _toolTip.SetToolTip(_txtReplace, _isZh ? "支持 $1..$99、$U1 大写、$L1 小写、$i 序号、$h 半角、$f 全角、$y2z 标点、$c2n 中文数字" : "Supports $1..$99, $U1/$L1 case, $i index, $h/$f width, $y2z punc, $c2n numerals");
+            _toolTip.SetToolTip(_btnSaveFav, _isZh ? "收藏当前模式、查找式与替换式" : "Save current pattern to favorites");
+            _toolTip.SetToolTip(_btnDelSaved, _isZh ? "删除当前选中的收藏表达式" : "Remove selected saved pattern");
+            _toolTip.SetToolTip(_btnSearch, _isZh ? "执行搜索 (Enter)" : "Search document (Enter)");
+            _toolTip.SetToolTip(_btnHl, _isZh ? "临时高亮所有命中项，可无损一键还原" : "Temporarily highlight all matches (lossless)");
+            _toolTip.SetToolTip(_btnClrHl, _isZh ? "恢复所有临时高亮至原始高亮颜色 (Esc)" : "Restore original highlight colors (Esc)");
+            _toolTip.SetToolTip(_btnRepOne, _isZh ? "原地替换当前命中并自动跳到下一处，不重扫全文" : "Replace selected match in-place & jump to next");
+            _toolTip.SetToolTip(_btnRepAll, _isZh ? "倒序保格式替换全部命中，支持单步 Ctrl+Z 撤销" : "Replace all matches preserving formatting (single Ctrl+Z)");
+            _toolTip.SetToolTip(_btnPrev, _isZh ? "上一处命中 (Shift+F3)" : "Previous match (Shift+F3)");
+            _toolTip.SetToolTip(_btnNext, _isZh ? "下一处命中 (F3)" : "Next match (F3)");
+            _toolTip.SetToolTip(_btnRunBatch, _isZh ? "所有规则合并为单步撤销组，Ctrl+Z 一次全部撤回" : "All rules grouped into a single Ctrl+Z undo step");
+            _toolTip.SetToolTip(_btnAnnoComment, _isZh ? "为正文中的命中项批量插入 Word/WPS 批注" : "Add comments to all body matches");
+            for (int i = 0; i < _macroButtons.Count && i < MacroItems.GetLength(0); i++)
+            {
+                _toolTip.SetToolTip(_macroButtons[i], MacroItems[i, 0] + " : " + (_isZh ? MacroItems[i, 1] : MacroItems[i, 2]));
+            }
+        }
+
+        private void PopulateTemplatesCombo()
+        {
+            _bindingUi = true;
+            try
+            {
+                int prev = _cboTemplates.SelectedIndex;
+                _cboTemplates.Items.Clear();
+                _cboTemplates.Items.Add(_isZh ? "-- 选择内置正则模板 --" : "-- Select Built-in Template --");
+                foreach (var d in _templateDefs)
+                {
+                    string lbl = _isZh
+                        ? (d.ContainsKey("labelZh") ? Convert.ToString(d["labelZh"]) : Convert.ToString(d["query"]))
+                        : (d.ContainsKey("labelEn") ? Convert.ToString(d["labelEn"]) : Convert.ToString(d["labelZh"]));
+                    _cboTemplates.Items.Add(lbl + "  (" + Convert.ToString(d["query"]) + ")");
+                }
+                _cboTemplates.SelectedIndex = (prev >= 0 && prev < _cboTemplates.Items.Count) ? prev : 0;
+            }
+            finally { _bindingUi = false; }
+        }
+
+        private bool IsAnyComboDroppedDown(Control root)
+        {
+            foreach (Control c in root.Controls)
+            {
+                var cb = c as ComboBox;
+                if (cb != null && cb.DroppedDown) return true;
+                if (c.HasChildren && IsAnyComboDroppedDown(c)) return true;
+            }
+            return false;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == (Keys.Control | Keys.F))
+            {
+                SelectPage(0);
+                if (_txtQuery.Enabled) { _txtQuery.Focus(); _txtQuery.SelectAll(); }
+                return true;
+            }
+            if (keyData == (Keys.Control | Keys.H))
+            {
+                SelectPage(0);
+                _txtReplace.Focus();
+                _txtReplace.SelectAll();
+                return true;
+            }
+            if (keyData == (Keys.Alt | Keys.C))
+            {
+                if (_chkIgnoreCase.Enabled)
+                {
+                    _chkIgnoreCase.Checked = !_chkIgnoreCase.Checked;
+                    SetStatus(_isZh
+                        ? ("忽略大小写：" + (_chkIgnoreCase.Checked ? "开启" : "关闭"))
+                        : ("Ignore Case: " + (_chkIgnoreCase.Checked ? "ON" : "OFF")));
+                }
+                return true;
+            }
+            if (keyData == Keys.F3) { StepMatch(1); return true; }
+            if (keyData == (Keys.Shift | Keys.F3)) { StepMatch(-1); return true; }
+            if (keyData == Keys.Escape)
+            {
+                if (_currentPage == 0 && !IsAnyComboDroppedDown(this) && _hasTempHighlights)
+                {
+                    ClearHighlights();
+                    return true;
+                }
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void CycleSearchHistory(int dir)
+        {
+            if (_searchHistory.Count == 0) return;
+            _historyCursor += dir;
+            if (_historyCursor < 0) _historyCursor = 0;
+            if (_historyCursor >= _searchHistory.Count) _historyCursor = _searchHistory.Count - 1;
+            _txtQuery.Text = _searchHistory[_historyCursor];
+            _txtQuery.SelectionStart = _txtQuery.Text.Length;
+        }
+
+        private void RecordSearchHistory(string query)
+        {
+            if (string.IsNullOrWhiteSpace(query)) return;
+            _searchHistory.Remove(query);
+            _searchHistory.Insert(0, query);
+            if (_searchHistory.Count > 20) _searchHistory.RemoveRange(20, _searchHistory.Count - 20);
+            _historyCursor = -1;
+        }
+
+        private void InsertQueryToken(string token)
+        {
+            if (!_txtQuery.Enabled) return;
+            int pos = _txtQuery.SelectionStart;
+            int len = _txtQuery.SelectionLength;
+            string cur = _txtQuery.Text;
+            _txtQuery.Text = cur.Substring(0, pos) + token + cur.Substring(pos + len);
+            _txtQuery.SelectionStart = pos + token.Length;
+            _txtQuery.Focus();
+        }
+
+        private Dictionary<string, object> BuildScopeParams(bool forceNoRuns = false)
+        {
+            bool incRuns = !forceNoRuns && _chkEnableFormat.Checked;
+            return new Dictionary<string, object>
+            {
+                { "selectionOnly", _chkSelectionOnly.Checked },
+                { "body", _chkScopeBody.Checked },
+                { "tables", _chkScopeTables.Checked },
+                { "headersFooters", _chkScopeHeaders.Checked },
+                { "textBoxes", _chkScopeTextBoxes.Checked },
+                { "footnotes", _chkScopeFootnotes.Checked },
+                { "includeRuns", incRuns },
+                { "checkFontName", incRuns && !string.IsNullOrWhiteSpace(_txtFmtFont.Text) },
+                { "includeStyleName", incRuns && !string.IsNullOrWhiteSpace(_txtFmtStyle.Text) },
+                { "deferPages", true }
+            };
+        }
+
+        private Dictionary<string, object> BuildFormatFilter()
+        {
+            if (!_chkEnableFormat.Checked) return null;
+            var f = new Dictionary<string, object>();
+            if (_cboFmtBold.SelectedIndex == 1) f["bold"] = true; else if (_cboFmtBold.SelectedIndex == 2) f["bold"] = false;
+            if (_cboFmtItalic.SelectedIndex == 1) f["italic"] = true; else if (_cboFmtItalic.SelectedIndex == 2) f["italic"] = false;
+            if (_cboFmtUnderline.SelectedIndex == 1) f["underline"] = true; else if (_cboFmtUnderline.SelectedIndex == 2) f["underline"] = false;
+            if (_cboFmtHl.SelectedIndex == 1) f["highlight"] = "highlighted";
+            else if (_cboFmtHl.SelectedIndex == 2) f["highlight"] = "none";
+            else if (_cboFmtHl.SelectedIndex == 3) f["highlight"] = "yellow";
+            if (!string.IsNullOrWhiteSpace(_txtFmtColor.Text)) f["color"] = _txtFmtColor.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_txtFmtStyle.Text)) f["styleName"] = _txtFmtStyle.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(_txtFmtFont.Text)) f["fontName"] = _txtFmtFont.Text.Trim();
+            double dMin, dMax;
+            if (double.TryParse(_txtFmtMinSz.Text, out dMin)) f["fontSizeMin"] = dMin;
+            if (double.TryParse(_txtFmtMaxSz.Text, out dMax)) f["fontSizeMax"] = dMax;
+            return f.Count > 0 ? f : null;
+        }
+
+        private string CurrentModeKey()
+        {
+            switch (_cboMode.SelectedIndex)
+            {
+                case 1: return "boolean";
+                case 2: return "fuzzy";
+                case 3: return "formatOnly";
+                default: return "regex";
+            }
+        }
+
+        public void RunSearch()
+        {
+            if (_adapter == null) { SetStatus(_isZh ? "未连接到文档宿主" : "Host not connected", true); return; }
+            try
+            {
+                string modeKey = CurrentModeKey();
+                if (modeKey != "formatOnly" && string.IsNullOrEmpty(_txtQuery.Text))
+                {
+                    SetStatus(_isZh ? "请输入查找表达式" : "Please enter a search query", true);
+                    _txtQuery.Focus();
+                    return;
+                }
+                if (modeKey == "formatOnly" && BuildFormatFilter() == null)
+                {
+                    SetStatus(_isZh ? "请在「格式条件过滤」中至少指定一项格式条件" : "Specify at least one format filter condition", true);
+                    return;
+                }
+
+                RecordSearchHistory(_txtQuery.Text);
+                var ext = _adapter.HandleRpc("doc.extractSegments", BuildScopeParams()) as Dictionary<string, object>;
+                var segs = ext["segments"];
+                var opts = new Dictionary<string, object>
+                {
+                    { "mode", modeKey },
+                    { "query", _txtQuery.Text },
+                    { "ignoreCase", _chkIgnoreCase.Checked },
+                    { "multiline", _chkMultiline.Checked },
+                    { "ignoreFullHalf", _chkFullHalf.Checked },
+                    { "ignorePuncSpace", _chkPuncSpace.Checked },
+                    { "scTcEquiv", _chkScTc.Checked },
+                    { "fuzzyDistance", _cboFuzzyDist.SelectedIndex }
+                };
+                var ff = BuildFormatFilter();
+                if (ff != null) opts["formatFilter"] = ff;
+
+                var rustSw = Stopwatch.StartNew();
+                var res = RustCoreBridge.Invoke("search", new Dictionary<string, object> { { "segments", segs }, { "options", opts } }) as Dictionary<string, object>;
+                rustSw.Stop();
+
+                _matches.Clear();
+                var rawMatches = res["matches"] as IEnumerable;
+                int totalSegs = Convert.ToInt32(res["totalSegments"]);
+                var topSegIds = new List<string>();
+                if (rawMatches != null)
+                {
+                    foreach (var obj in rawMatches)
+                    {
+                        var m = obj as Dictionary<string, object>;
+                        if (m == null) continue;
+                        _matches.Add(m);
+                        if (_matches.Count <= 500)
+                        {
+                            string sid = Convert.ToString(m["segmentId"]);
+                            if (!string.IsNullOrEmpty(sid)) topSegIds.Add(sid);
+                        }
+                    }
+                }
+
+                Dictionary<string, object> pageMap = null;
+                if (topSegIds.Count > 0)
+                {
+                    try
+                    {
+                        var pr = _adapter.HandleRpc("doc.resolveMatchPages", new Dictionary<string, object> { { "segmentIds", topSegIds } }) as Dictionary<string, object>;
+                        if (pr != null && pr.ContainsKey("pages")) pageMap = pr["pages"] as Dictionary<string, object>;
+                    }
+                    catch { }
+                }
+
+                RebuildResultsList(pageMap);
+                if (_lvResults.Items.Count == 0)
+                {
+                    _lblEmptyResults.Text = _isZh
+                        ? "未找到符合条件的匹配项\r\n可尝试开启「忽略大小写」或切换「宽松/模糊」模式"
+                        : "No matches found.\r\nTry Ignore Case or switch to Loose / Fuzzy mode.";
+                }
+
+                UpdateMatchCountLabel(totalSegs, rustSw.ElapsedMilliseconds);
+                SetStatus(_lblCount.Text);
+                if (_lvResults.Items.Count > 0)
+                {
+                    _lvResults.SelectedIndices.Clear();
+                    _lvResults.Items[0].Selected = true;
+                    _lvResults.Items[0].Focused = true;
+                    _lvResults.Items[0].EnsureVisible();
+                }
+                PersistData();
+            }
+            catch (Exception ex)
+            {
+                DiagLog.Error("SearchPane", "RunSearch failed", ex);
+                SetStatus((_isZh ? "错误: " : "Error: ") + ex.Message, true);
+            }
+        }
+
+        private void RebuildResultsList(Dictionary<string, object> pageMap)
+        {
+            _lvResults.BeginUpdate();
+            _lvResults.Items.Clear();
+            int shown = Math.Min(_matches.Count, 500);
+            for (int i = 0; i < shown; i++)
+            {
+                var m = _matches[i];
+                string sid = Convert.ToString(m["segmentId"]);
+                if (pageMap != null && pageMap.ContainsKey(sid)) m["page"] = pageMap[sid];
+                _lvResults.Items.Add(CreateResultListItem(m));
+            }
+            _lvResults.EndUpdate();
+            _lblEmptyResults.Visible = _lvResults.Items.Count == 0;
+        }
+
+        private ListViewItem CreateResultListItem(Dictionary<string, object> m)
+        {
+            string loc = FormatLocationForUi(Convert.ToString(m["locationLabel"]));
+            int pg = m.ContainsKey("page") && m["page"] != null ? Convert.ToInt32(m["page"]) : 0;
+            string pgText = pg > 0 ? ("P" + pg) : "—";
+            string ctxText = CleanSnippet(Convert.ToString(m["before"])) + " [" + CleanSnippet(Convert.ToString(m["matchText"])) + "] " + CleanSnippet(Convert.ToString(m["after"]));
+            var lvi = new ListViewItem(loc) { Tag = m, ToolTipText = loc + " (" + pgText + ")\r\n" + ctxText };
+            lvi.SubItems.Add(pgText);
+            lvi.SubItems.Add(ctxText);
+            return lvi;
+        }
+
+        private void UpdateMatchCountLabel(int totalSegs = -1, long rustMs = -1)
+        {
+            if (_matches.Count == 0)
+            {
+                _lblCount.Text = _isZh ? "暂无匹配结果" : "No matches yet";
+                return;
+            }
+            string truncNote = _matches.Count > 500
+                ? (_isZh ? "（前 500 条）" : " (first 500)")
+                : "";
+            if (totalSegs >= 0 && rustMs >= 0)
+            {
+                _lblCount.Text = _isZh
+                    ? string.Format("命中 {0} 处（{1} 段 · {2}ms）{3}", _matches.Count, totalSegs, rustMs, truncNote)
+                    : string.Format("{0} hit(s) ({1} segs · {2}ms){3}", _matches.Count, totalSegs, rustMs, truncNote);
+            }
+            else
+            {
+                _lblCount.Text = _isZh
+                    ? string.Format("剩余命中 {0} 处{1}", _matches.Count, truncNote)
+                    : string.Format("{0} match(es) left{1}", _matches.Count, truncNote);
+            }
+        }
+
+        private void JumpToMatch(int idx)
+        {
+            if (_adapter == null || idx < 0 || idx >= _matches.Count) return;
+            try
+            {
+                var m = _matches[idx];
+                var req = new Dictionary<string, object>(m);
+                if (m.ContainsKey("matchText")) req["expectedText"] = m["matchText"];
+                _adapter.HandleRpc("doc.selectMatch", req);
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private void HighlightAllMatches()
+        {
+            if (_adapter == null || _matches.Count == 0) return;
+            try
+            {
+                string colKey = SelectedHlColorKey(_cboHlColor);
+                var r = _adapter.HandleRpc("doc.highlightMatches", new Dictionary<string, object> { { "matches", _matches }, { "color", colKey } }) as Dictionary<string, object>;
+                int c = r != null && r.ContainsKey("count") ? Convert.ToInt32(r["count"]) : 0;
+                _hasTempHighlights = c > 0;
+                string colName = (_cboHlColor != null && _cboHlColor.SelectedItem != null) ? _cboHlColor.SelectedItem.ToString() : colKey;
+                SetStatus(_isZh
+                    ? string.Format("已用「{0}」临时高亮 {1} 处（按 Esc 无损清除）", colName, c)
+                    : string.Format("Highlighted {1} match(es) in {0} (Esc to clear)", colName, c));
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        public void ClearHighlights()
+        {
+            if (_adapter == null) return;
+            try
+            {
+                _adapter.HandleRpc("doc.clearTempHighlights", null);
+                _hasTempHighlights = false;
+                SetStatus(_isZh ? "已恢复原始高亮" : "Restored original highlights");
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private void ReplaceMatches(bool onlySelected)
+        {
+            if (_adapter == null || _matches.Count == 0) return;
+            try
+            {
+                if (onlySelected)
+                {
+                    if (_lvResults.SelectedIndices.Count == 0)
+                    {
+                        SetStatus(_isZh ? "请先在结果列表选中一条命中项" : "Select a match first", true);
+                        return;
+                    }
+                    int selIdx = _lvResults.SelectedIndices[0];
+                    if (selIdx < 0 || selIdx >= _matches.Count) return;
+                    var target = _matches[selIdx];
+
+                    var planObj = RustCoreBridge.Invoke("build_replace_plan", new Dictionary<string, object>
+                    {
+                        { "matches", new List<Dictionary<string, object>> { target } },
+                        { "template", _txtReplace.Text }
+                    }) as IList;
+                    if (planObj == null || planObj.Count == 0) return;
+
+                    var repItem = planObj[0] as Dictionary<string, object>;
+                    string oldText = target.ContainsKey("matchText") ? Convert.ToString(target["matchText"]) : "";
+                    if (repItem != null && !repItem.ContainsKey("oldText")) repItem["oldText"] = oldText;
+
+                    var r = _adapter.HandleRpc("doc.replaceMatches", new Dictionary<string, object>
+                    {
+                        { "replacements", planObj },
+                        { "undoLabel", _isZh ? "增强搜索单处替换" : "Enhanced Search Replace" }
+                    }) as Dictionary<string, object>;
+                    _hasTempHighlights = false;
+
+                    int replaced = r != null && r.ContainsKey("count") ? Convert.ToInt32(r["count"]) : 0;
+                    int skipped = r != null && r.ContainsKey("skipped") ? Convert.ToInt32(r["skipped"]) : 0;
+                    if (replaced == 0)
+                    {
+                        SetStatus(_isZh
+                            ? ("该处文本已被外部修改，跳过替换（" + skipped + " 处），请重新搜索")
+                            : ("Skipped modified match (" + skipped + "); please re-search"), true);
+                        return;
+                    }
+
+                    string segId = Convert.ToString(target["segmentId"]);
+                    int oldEnd = Convert.ToInt32(target["end"]);
+                    string newText = repItem != null && repItem.ContainsKey("newText") ? Convert.ToString(repItem["newText"]) : "";
+                    int delta = newText.Length - oldText.Length;
+
+                    _matches.RemoveAt(selIdx);
+                    for (int k = 0; k < _matches.Count; k++)
+                    {
+                        var other = _matches[k];
+                        if (Convert.ToString(other["segmentId"]) == segId && Convert.ToInt32(other["start"]) >= oldEnd)
+                        {
+                            other["start"] = Convert.ToInt32(other["start"]) + delta;
+                            other["end"] = Convert.ToInt32(other["end"]) + delta;
+                        }
+                    }
+
+                    _lvResults.BeginUpdate();
+                    _lvResults.Items.RemoveAt(selIdx);
+                    if (_matches.Count >= 500 && _lvResults.Items.Count < 500)
+                        _lvResults.Items.Add(CreateResultListItem(_matches[_lvResults.Items.Count]));
+                    _lvResults.EndUpdate();
+
+                    _lblEmptyResults.Visible = _lvResults.Items.Count == 0;
+                    UpdateMatchCountLabel();
+                    SetStatus(_isZh
+                        ? string.Format("已替换当前项，剩余 {0} 处", _matches.Count)
+                        : string.Format("Replaced 1 item; {0} remaining", _matches.Count));
+
+                    if (_lvResults.Items.Count > 0)
+                    {
+                        int nextIdx = Math.Min(selIdx, _lvResults.Items.Count - 1);
+                        _lvResults.SelectedIndices.Clear();
+                        _lvResults.Items[nextIdx].Selected = true;
+                        _lvResults.Items[nextIdx].Focused = true;
+                        _lvResults.Items[nextIdx].EnsureVisible();
+                    }
+                    return;
+                }
+
+                string prompt = _isZh
+                    ? string.Format("确认将文档中全部 {0} 处命中项替换为「{1}」？\r\n（单步 Ctrl+Z 可完整撤销）", _matches.Count, string.IsNullOrEmpty(_txtReplace.Text) ? "(空文本/删除)" : _txtReplace.Text)
+                    : string.Format("Replace all {0} match(es) with \"{1}\"?\r\n(Supports single-step Ctrl+Z undo)", _matches.Count, _txtReplace.Text);
+                if (MessageBox.Show(prompt, _isZh ? "确认全部替换" : "Confirm Replace All", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+
+                var plan = RustCoreBridge.Invoke("build_replace_plan", new Dictionary<string, object>
+                {
+                    { "matches", _matches },
+                    { "template", _txtReplace.Text }
+                });
+                var resAll = _adapter.HandleRpc("doc.replaceMatches", new Dictionary<string, object>
+                {
+                    { "replacements", plan },
+                    { "undoLabel", _isZh ? "增强搜索全部替换" : "Enhanced Search Replace All" }
+                }) as Dictionary<string, object>;
+                _hasTempHighlights = false;
+                int cAll = resAll != null && resAll.ContainsKey("count") ? Convert.ToInt32(resAll["count"]) : 0;
+                int sAll = resAll != null && resAll.ContainsKey("skipped") ? Convert.ToInt32(resAll["skipped"]) : 0;
+                SetStatus(_isZh
+                    ? string.Format("已完成 {0} 处替换{1}", cAll, sAll > 0 ? ("（跳过已变动 " + sAll + " 处）") : "")
+                    : string.Format("Replaced {0} match(es){1}", cAll, sAll > 0 ? (" (" + sAll + " skipped)") : ""));
+                RunSearch();
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private void PreviewBatchRules()
+        {
+            if (_adapter == null) return;
+            try
+            {
+                var rules = RustCoreBridge.Invoke("parse_batch_rules", new Dictionary<string, object> { { "text", _txtBatchRules.Text } });
+                var segs = (_adapter.HandleRpc("doc.extractSegments", BuildScopeParams(true)) as Dictionary<string, object>)["segments"];
+                var rows = RustCoreBridge.Invoke("preview_batch_rules", new Dictionary<string, object> { { "segments", segs }, { "rules", rules } }) as IEnumerable;
+                var sumParts = new List<string>();
+                int total = 0;
+
+                _batchPreviewItems.Clear();
+                _lvBatchPreview.BeginUpdate();
+                _lvBatchPreview.Items.Clear();
+
+                if (rows != null)
+                {
+                    foreach (var obj in rows)
+                    {
+                        var d = obj as Dictionary<string, object>;
+                        if (d == null) continue;
+                        int rIdx = Convert.ToInt32(d["index"]) + 1;
+                        int cnt = Convert.ToInt32(d["count"]);
+                        total += cnt;
+                        sumParts.Add(_isZh ? string.Format("#{0}: {1}处", rIdx, cnt) : string.Format("#{0}: {1}", rIdx, cnt));
+
+                        var samples = d.ContainsKey("samples") ? d["samples"] as IEnumerable : null;
+                        if (samples != null)
+                        {
+                            int shownForRule = 0;
+                            foreach (var sObj in samples)
+                            {
+                                var sm = sObj as Dictionary<string, object>;
+                                if (sm == null) continue;
+                                shownForRule++;
+                                _batchPreviewItems.Add(sm);
+                                string loc = FormatLocationForUi(sm.ContainsKey("locationLabel") ? Convert.ToString(sm["locationLabel"]) : "");
+                                string mTxt = CleanSnippet(sm.ContainsKey("matchText") ? Convert.ToString(sm["matchText"]) : "");
+                                string nTxt = CleanSnippet(sm.ContainsKey("newText") ? Convert.ToString(sm["newText"]) : "");
+                                string bf = CleanSnippet(sm.ContainsKey("before") ? Convert.ToString(sm["before"]) : "");
+                                string af = CleanSnippet(sm.ContainsKey("after") ? Convert.ToString(sm["after"]) : "");
+                                string dispNew = string.IsNullOrEmpty(nTxt) ? (_isZh ? "(删除)" : "(delete)") : nTxt;
+                                var lvi = new ListViewItem("#" + rIdx)
+                                {
+                                    Tag = sm,
+                                    ToolTipText = string.Format("#{0} [{1}]\r\n{2} [{3}] {4}\r\n→ {5}", rIdx, loc, bf, mTxt, af, dispNew)
+                                };
+                                lvi.SubItems.Add(loc);
+                                lvi.SubItems.Add(mTxt + " → " + dispNew);
+                                _lvBatchPreview.Items.Add(lvi);
+                            }
+                            if (cnt > shownForRule)
+                            {
+                                _batchPreviewItems.Add(new Dictionary<string, object>());
+                                var more = new ListViewItem("#" + rIdx);
+                                more.SubItems.Add("…");
+                                more.SubItems.Add(_isZh
+                                    ? string.Format("该规则其余 {0} 处命中已折叠", cnt - shownForRule)
+                                    : string.Format("{0} more hit(s) collapsed for rule #{1}", cnt - shownForRule, rIdx));
+                                _lvBatchPreview.Items.Add(more);
+                            }
+                        }
+                    }
+                }
+                _lvBatchPreview.EndUpdate();
+
+                _batchSummaryIsDefault = false;
+                _lblBatchEmpty.Visible = _lvBatchPreview.Items.Count == 0;
+                if (_lvBatchPreview.Items.Count == 0)
+                {
+                    _lblBatchEmpty.Text = _isZh ? "本次预演未命中任何文本（共 0 处）" : "No matches found for current rules (0 hits)";
+                }
+                _lblBatchSummaryLine.ForeColor = total > 0 ? ColBlue : ColMuted;
+                _lblBatchSummaryLine.Text = sumParts.Count > 0
+                    ? (_isZh
+                        ? string.Format("预演共 {0} 处（{1}）", total, string.Join(" · ", sumParts.ToArray()))
+                        : string.Format("Preview: {0} hit(s) ({1})", total, string.Join(" · ", sumParts.ToArray())))
+                    : (_isZh ? "（无有效规则）" : "(No valid rules)");
+                SetStatus(_isZh ? ("预演完成，共列出 " + total + " 处具体命中") : ("Preview ready: " + total + " concrete hit(s)"));
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private void RunBatchRules()
+        {
+            if (_adapter == null) return;
+            string confirm = _isZh ? "确认按当前多条规则对文档执行批量清洗？\r\n（全部规则将合并为单步 Ctrl+Z 撤销组）" : "Run all batch cleaning rules?\r\n(Combined into a single Ctrl+Z undo step)";
+            if (MessageBox.Show(confirm, _isZh ? "确认批量清洗" : "Confirm Batch Clean", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+            try
+            {
+                var rules = RustCoreBridge.Invoke("parse_batch_rules", new Dictionary<string, object> { { "text", _txtBatchRules.Text } }) as IEnumerable;
+                int total = 0;
+                var runParts = new List<string>();
+
+                _batchPreviewItems.Clear();
+                _lvBatchPreview.BeginUpdate();
+                _lvBatchPreview.Items.Clear();
+
+                _adapter.HandleRpc("doc.beginUndoGroup", new Dictionary<string, object> { { "label", _isZh ? "增强搜索批量清洗" : "Batch Clean" } });
+                try
+                {
+                    if (rules != null)
+                    {
+                        int idx = 0;
+                        foreach (var obj in rules)
+                        {
+                            idx++;
+                            var rule = obj as Dictionary<string, object>;
+                            if (rule == null) continue;
+                            if (rule.ContainsKey("enabled") && !Convert.ToBoolean(rule["enabled"]))
+                            {
+                                runParts.Add("#" + idx + (_isZh ? ": 禁用" : ": off"));
+                                continue;
+                            }
+                            string rMode = rule.ContainsKey("mode") && rule["mode"] != null ? Convert.ToString(rule["mode"]) : "regex";
+                            bool rIgnore = rule.ContainsKey("ignoreCase") && Convert.ToBoolean(rule["ignoreCase"]);
+                            var segs = (_adapter.HandleRpc("doc.extractSegments", BuildScopeParams(true)) as Dictionary<string, object>)["segments"];
+                            var res = RustCoreBridge.Invoke("search", new Dictionary<string, object>
+                            {
+                                { "segments", segs },
+                                { "options", new Dictionary<string, object> { { "mode", rMode }, { "query", rule["query"] }, { "ignoreCase", rIgnore }, { "multiline", true } } }
+                            }) as Dictionary<string, object>;
+                            var mList = res["matches"] as IList;
+                            if (mList == null || mList.Count == 0)
+                            {
+                                runParts.Add("#" + idx + ": 0");
+                                _batchPreviewItems.Add(new Dictionary<string, object>());
+                                var lvi0 = new ListViewItem("#" + idx);
+                                lvi0.SubItems.Add("0");
+                                lvi0.SubItems.Add(Convert.ToString(rule["query"]) + (_isZh ? " （未命中）" : " (0 hits)"));
+                                _lvBatchPreview.Items.Add(lvi0);
+                                continue;
+                            }
+                            var plan = RustCoreBridge.Invoke("build_replace_plan", new Dictionary<string, object> { { "matches", mList }, { "template", rule["replace"] } });
+                            var r = _adapter.HandleRpc("doc.replaceMatches", new Dictionary<string, object> { { "replacements", plan }, { "undoLabel", "Batch #" + idx } }) as Dictionary<string, object>;
+                            int c = Convert.ToInt32(r["count"]);
+                            total += c;
+                            runParts.Add("#" + idx + ": " + c);
+                            _batchPreviewItems.Add(new Dictionary<string, object>());
+                            var lvi = new ListViewItem("#" + idx);
+                            lvi.SubItems.Add(_isZh ? (c + " 处") : (c + "x"));
+                            lvi.SubItems.Add(string.Format("{0}  →  {1}", rule["query"], string.IsNullOrEmpty(Convert.ToString(rule["replace"])) ? (_isZh ? "(删除)" : "(delete)") : rule["replace"]));
+                            _lvBatchPreview.Items.Add(lvi);
+                        }
+                    }
+                }
+                finally
+                {
+                    try { _adapter.HandleRpc("doc.endUndoGroup", null); } catch { }
+                    _lvBatchPreview.EndUpdate();
+                }
+
+                _batchSummaryIsDefault = false;
+                _lblBatchEmpty.Visible = _lvBatchPreview.Items.Count == 0;
+                _lblBatchSummaryLine.ForeColor = ColNewPillText;
+                _lblBatchSummaryLine.Text = _isZh
+                    ? string.Format("✓ 清洗完成：共替换 {0} 处（{1}）· Ctrl+Z 可一键撤回", total, string.Join(" · ", runParts.ToArray()))
+                    : string.Format("✓ Done: {0} replaced ({1}) · Single Ctrl+Z undo", total, string.Join(" · ", runParts.ToArray()));
+                SetStatus(_isZh ? ("批量清洗完成，共替换 " + total + " 处（Ctrl+Z 可一键撤回）") : ("Batch clean done: " + total + " replaced"));
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private void RefreshExtractPreview()
+        {
+            if (_matches.Count == 0)
+            {
+                _lblExtractHdr.Text = _isZh ? "命中提取预览（0 条）" : "Extract Preview (0)";
+                _txtExtractPreview.ForeColor = ColMuted;
+                _txtExtractPreview.Text = _isZh
+                    ? "当前暂无搜索命中结果。请先在「搜索替换」页执行搜索，此处会自动汇总并支持一键去重、导出 TXT/CSV 或批量标注。"
+                    : "No search matches yet. Run a search on the Find & Replace tab first to extract, deduplicate, export, or tag results.";
+                return;
+            }
+            try
+            {
+                var r = RustCoreBridge.Invoke("export_matches", new Dictionary<string, object>
+                {
+                    { "matches", _matches },
+                    { "format", "txt" },
+                    { "dedupe", _chkDedupe.Checked },
+                    { "withLocation", _chkWithLoc.Checked }
+                }) as Dictionary<string, object>;
+                string txt = r != null ? Convert.ToString(r["text"]) : "";
+                int lines = string.IsNullOrEmpty(txt) ? 0 : txt.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).Length;
+                _lblExtractHdr.Text = _isZh
+                    ? string.Format("命中提取预览（{0} 条）", lines)
+                    : string.Format("Extract Preview ({0} items)", lines);
+                _txtExtractPreview.ForeColor = ColText;
+                _txtExtractPreview.Text = txt;
+            }
+            catch { }
+        }
+
+        private void ExportMatchesFile(string fmt)
+        {
+            if (_adapter == null) return;
+            if (_matches.Count == 0) { SetStatus(_isZh ? "暂无命中结果可导出" : "No matches to export", true); return; }
+            try
+            {
+                var r = RustCoreBridge.Invoke("export_matches", new Dictionary<string, object>
+                {
+                    { "matches", _matches },
+                    { "format", fmt },
+                    { "dedupe", _chkDedupe.Checked },
+                    { "withLocation", _chkWithLoc.Checked }
+                }) as Dictionary<string, object>;
+                var saveRes = _adapter.HandleRpc("export.saveText", new Dictionary<string, object>
+                {
+                    { "defaultName", "search-matches." + fmt },
+                    { "text", r["text"] }
+                }) as Dictionary<string, object>;
+                if (saveRes != null && saveRes.ContainsKey("ok") && Convert.ToBoolean(saveRes["ok"]))
+                    SetStatus((_isZh ? "已导出: " : "Exported: ") + Convert.ToString(saveRes["path"]));
+                else
+                    SetStatus(_isZh ? "已取消导出" : "Export cancelled");
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private void AnnotateAll(string type, string color, string comment)
+        {
+            if (_adapter == null || _matches.Count == 0)
+            {
+                SetStatus(_isZh ? "暂无命中结果可标注，请先搜索" : "Run a search first", true);
+                return;
+            }
+            string actNameZh = type == "bold" ? "批量加粗" : (type == "comment" ? "批量加批注" : (type == "highlight" ? "永久高亮" : "字体标色"));
+            if (_matches.Count >= 5)
+            {
+                string prompt = _isZh
+                    ? string.Format("确认为当前全部 {0} 处命中执行「{1}」？\r\n（支持单步 Ctrl+Z 撤销）", _matches.Count, actNameZh)
+                    : string.Format("Apply \"{0}\" to all {1} match(es)?", type, _matches.Count);
+                if (MessageBox.Show(prompt, _isZh ? "确认批量标注" : "Confirm Annotate", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+            }
+            try
+            {
+                var act = new Dictionary<string, object> { { "type", type } };
+                if (color != null) act["color"] = color;
+                if (comment != null) act["comment"] = comment;
+                var r = _adapter.HandleRpc("doc.annotateMatches", new Dictionary<string, object> { { "matches", _matches }, { "action", act } }) as Dictionary<string, object>;
+                int c = r != null && r.ContainsKey("count") ? Convert.ToInt32(r["count"]) : 0;
+                int sk = r != null && r.ContainsKey("skipped") ? Convert.ToInt32(r["skipped"]) : 0;
+                SetStatus(_isZh
+                    ? string.Format("已批量标注 {0} 处{1}", c, sk > 0 ? ("（跳过 " + sk + " 处非正文项）") : "")
+                    : string.Format("Annotated {0} match(es){1}", c, sk > 0 ? (" (" + sk + " skipped)") : ""));
+            }
+            catch (Exception ex) { SetStatus(ex.Message, true); }
+        }
+
+        private void SaveCurrentPattern()
+        {
+            if (string.IsNullOrWhiteSpace(_txtQuery.Text)) return;
+            _savedPatterns.Insert(0, new Dictionary<string, object>
+            {
+                { "mode", _cboMode.SelectedIndex },
+                { "query", _txtQuery.Text },
+                { "replace", _txtReplace.Text }
+            });
+            if (_savedPatterns.Count > 30) _savedPatterns.RemoveRange(30, _savedPatterns.Count - 30);
+            PersistData();
+            RefreshSavedCombo();
+            SetStatus(_isZh ? "已收藏当前表达式" : "Pattern saved");
+        }
+
+        private void DeleteSelectedSavedPattern()
+        {
+            int idx = _cboSaved.SelectedIndex - 1;
+            if (idx < 0 || idx >= _savedPatterns.Count) return;
+            _savedPatterns.RemoveAt(idx);
+            PersistData();
+            RefreshSavedCombo();
+            SetStatus(_isZh ? "已删除该收藏表达式" : "Saved pattern removed");
+        }
+
+        private void RefreshSavedCombo()
+        {
+            _bindingUi = true;
+            try
+            {
+                _cboSaved.Items.Clear();
+                _cboSaved.Items.Add(_isZh
+                    ? ("-- 已收藏表达式 (" + _savedPatterns.Count + ") --")
+                    : ("-- Saved Patterns (" + _savedPatterns.Count + ") --"));
+                foreach (var p in _savedPatterns)
+                {
+                    string q = Convert.ToString(p["query"]);
+                    string rep = p.ContainsKey("replace") ? Convert.ToString(p["replace"]) : "";
+                    _cboSaved.Items.Add(string.IsNullOrEmpty(rep) ? q : (q + "  =>  " + rep));
+                }
+                _cboSaved.SelectedIndex = 0;
+                if (_btnDelSaved != null) _btnDelSaved.Enabled = false;
+            }
+            finally { _bindingUi = false; }
+        }
+
+        private string DisplayBatchProfileName(Dictionary<string, object> p)
+        {
+            string raw = Convert.ToString(p["name"]);
+            if (!_isZh && raw == DefaultBatchNameZh) return DefaultBatchNameEn;
+            if (_isZh && raw == DefaultBatchNameEn) return DefaultBatchNameZh;
+            return raw;
+        }
+
+        private void RefreshBatchProfileCombo()
+        {
+            int prev = _cboProfiles.SelectedIndex;
+            _bindingUi = true;
+            try
+            {
+                _cboProfiles.Items.Clear();
+                foreach (var p in _batchProfiles) _cboProfiles.Items.Add(DisplayBatchProfileName(p));
+                if (_batchProfiles.Count > 0)
+                {
+                    _cboProfiles.SelectedIndex = (prev >= 0 && prev < _batchProfiles.Count) ? prev : 0;
+                }
+            }
+            finally { _bindingUi = false; }
+            LoadSelectedBatchProfile();
+        }
+
+        private void LoadSelectedBatchProfile()
+        {
+            int i = _cboProfiles.SelectedIndex;
+            if (i >= 0 && i < _batchProfiles.Count)
+            {
+                _txtProfileName.Text = DisplayBatchProfileName(_batchProfiles[i]);
+                string rt = Convert.ToString(_batchProfiles[i]["rulesText"]);
+                if (!_isZh && rt == DefaultBatchRulesZh) rt = DefaultBatchRulesEn;
+                else if (_isZh && rt == DefaultBatchRulesEn) rt = DefaultBatchRulesZh;
+                _txtBatchRules.Text = rt;
+            }
+        }
+
+        private void SaveBatchProfile()
+        {
+            string name = string.IsNullOrWhiteSpace(_txtProfileName.Text)
+                ? ((_isZh ? "方案 " : "Profile ") + (_batchProfiles.Count + 1))
+                : _txtProfileName.Text.Trim();
+            int idx = _batchProfiles.FindIndex(p => Convert.ToString(p["name"]) == name || DisplayBatchProfileName(p) == name);
+            if (idx >= 0) _batchProfiles[idx]["rulesText"] = _txtBatchRules.Text;
+            else _batchProfiles.Add(new Dictionary<string, object> { { "name", name }, { "rulesText", _txtBatchRules.Text } });
+            PersistData();
+            RefreshBatchProfileCombo();
+            SetStatus((_isZh ? "已保存清洗方案: " : "Saved profile: ") + name);
+        }
+
+        private void DeleteBatchProfile()
+        {
+            int i = _cboProfiles.SelectedIndex;
+            if (i >= 0 && _batchProfiles.Count > 1)
+            {
+                _batchProfiles.RemoveAt(i);
+                PersistData();
+                RefreshBatchProfileCombo();
+                SetStatus(_isZh ? "已删除清洗方案" : "Profile deleted");
+            }
+        }
+
+        private void ExportBatchProfiles()
+        {
+            if (_adapter == null) return;
+            var res = _adapter.HandleRpc("export.saveText", new Dictionary<string, object>
+            {
+                { "defaultName", "enhanced-search-profiles.json" },
+                { "text", _json.Serialize(_batchProfiles) }
+            }) as Dictionary<string, object>;
+            if (res != null && res.ContainsKey("ok") && Convert.ToBoolean(res["ok"]))
+                SetStatus((_isZh ? "已导出方案: " : "Exported: ") + Convert.ToString(res["path"]));
+        }
+
+        private void ImportBatchProfiles()
+        {
+            using (var dlg = new OpenFileDialog { Filter = "JSON|*.json" })
+            {
+                if (dlg.ShowDialog() == DialogResult.OK)
+                {
+                    try
+                    {
+                        var arr = _json.Deserialize<List<Dictionary<string, object>>>(File.ReadAllText(dlg.FileName, Encoding.UTF8));
+                        var valid = new List<Dictionary<string, object>>();
+                        if (arr != null)
+                        {
+                            foreach (var d in arr)
+                            {
+                                if (d != null && d.ContainsKey("name") && d.ContainsKey("rulesText"))
+                                    valid.Add(d);
+                            }
+                        }
+                        if (valid.Count > 0) { _batchProfiles = valid; PersistData(); RefreshBatchProfileCombo(); SetStatus(_isZh ? "导入成功" : "Imported profiles"); }
+                        else { SetStatus(_isZh ? "JSON 中无有效方案（需含 name 与 rulesText 字段）" : "No valid profiles in JSON", true); }
+                    }
+                    catch (Exception ex) { SetStatus(ex.Message, true); }
+                }
+            }
+        }
+
+        private void PersistData()
+        {
+            if (_adapter == null) return;
+            try
+            {
+                var items = new Dictionary<string, object>
+                {
+                    { "savedPatterns", _savedPatterns },
+                    { "batchProfiles", _batchProfiles },
+                    { "searchHistory", _searchHistory },
+                    { "uiPrefs", new Dictionary<string, object>
+                        {
+                            { "isZh", _isZh },
+                            { "mode", _cboMode.SelectedIndex },
+                            { "ignoreCase", _chkIgnoreCase.Checked },
+                            { "multiline", _chkMultiline.Checked },
+                            { "selectionOnly", _chkSelectionOnly.Checked },
+                            { "fullHalf", _chkFullHalf.Checked },
+                            { "puncSpace", _chkPuncSpace.Checked },
+                            { "scTc", _chkScTc.Checked },
+                            { "fuzzyDist", _cboFuzzyDist.SelectedIndex },
+                            { "body", _chkScopeBody.Checked },
+                            { "tables", _chkScopeTables.Checked },
+                            { "headers", _chkScopeHeaders.Checked },
+                            { "textBoxes", _chkScopeTextBoxes.Checked },
+                            { "footnotes", _chkScopeFootnotes.Checked },
+                            { "dedupe", _chkDedupe.Checked },
+                            { "withLoc", _chkWithLoc.Checked },
+                            { "comment", _txtComment.Text },
+                            { "hlColorIdx", _cboHlColor != null ? _cboHlColor.SelectedIndex : 0 }
+                        }
+                    }
+                };
+                _adapter.HandleRpc("storage.setBatch", new Dictionary<string, object> { { "items", items } });
+            }
+            catch { }
+        }
+
+        private static bool GetPrefBool(Dictionary<string, object> d, string k, bool def)
+        {
+            if (d == null || !d.ContainsKey(k) || d[k] == null) return def;
+            try { return Convert.ToBoolean(d[k]); } catch { return def; }
+        }
+
+        private static int GetPrefInt(Dictionary<string, object> d, string k, int def)
+        {
+            if (d == null || !d.ContainsKey(k) || d[k] == null) return def;
+            try { return Convert.ToInt32(d[k]); } catch { return def; }
+        }
+
+        private void LoadPersistedData()
+        {
+            if (_adapter == null) return;
+            try
+            {
+                var sp = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "savedPatterns" } }) as Dictionary<string, object>)["value"] as IEnumerable;
+                if (sp != null)
+                {
+                    _savedPatterns.Clear();
+                    foreach (var o in sp) if (o is Dictionary<string, object>) _savedPatterns.Add((Dictionary<string, object>)o);
+                }
+                var bp = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "batchProfiles" } }) as Dictionary<string, object>)["value"] as IEnumerable;
+                if (bp != null)
+                {
+                    var loaded = new List<Dictionary<string, object>>();
+                    foreach (var o in bp) if (o is Dictionary<string, object>) loaded.Add((Dictionary<string, object>)o);
+                    if (loaded.Count > 0) _batchProfiles = loaded;
+                }
+                var hist = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "searchHistory" } }) as Dictionary<string, object>)["value"] as IEnumerable;
+                if (hist != null)
+                {
+                    _searchHistory.Clear();
+                    foreach (var o in hist)
+                    {
+                        string s = o != null ? Convert.ToString(o) : "";
+                        if (!string.IsNullOrEmpty(s)) _searchHistory.Add(s);
+                    }
+                }
+                var pr = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "uiPrefs" } }) as Dictionary<string, object>)["value"] as Dictionary<string, object>;
+                if (pr != null)
+                {
+                    _isZh = GetPrefBool(pr, "isZh", true);
+                    int mIdx = GetPrefInt(pr, "mode", 0);
+                    if (mIdx >= 0 && mIdx < _cboMode.Items.Count) _cboMode.SelectedIndex = mIdx;
+                    _chkIgnoreCase.Checked = GetPrefBool(pr, "ignoreCase", false);
+                    _chkMultiline.Checked = GetPrefBool(pr, "multiline", true);
+                    _chkSelectionOnly.Checked = GetPrefBool(pr, "selectionOnly", false);
+                    _chkFullHalf.Checked = GetPrefBool(pr, "fullHalf", true);
+                    _chkPuncSpace.Checked = GetPrefBool(pr, "puncSpace", false);
+                    _chkScTc.Checked = GetPrefBool(pr, "scTc", true);
+                    int fIdx = GetPrefInt(pr, "fuzzyDist", 0);
+                    if (fIdx >= 0 && fIdx < _cboFuzzyDist.Items.Count) _cboFuzzyDist.SelectedIndex = fIdx;
+                    _chkScopeBody.Checked = GetPrefBool(pr, "body", true);
+                    _chkScopeTables.Checked = GetPrefBool(pr, "tables", true);
+                    _chkScopeHeaders.Checked = GetPrefBool(pr, "headers", true);
+                    _chkScopeTextBoxes.Checked = GetPrefBool(pr, "textBoxes", true);
+                    _chkScopeFootnotes.Checked = GetPrefBool(pr, "footnotes", true);
+                    _chkDedupe.Checked = GetPrefBool(pr, "dedupe", false);
+                    _chkWithLoc.Checked = GetPrefBool(pr, "withLoc", true);
+                    if (pr.ContainsKey("comment") && pr["comment"] != null) _txtComment.Text = Convert.ToString(pr["comment"]);
+                    int hlIdx = GetPrefInt(pr, "hlColorIdx", 0);
+                    if (_cboHlColor != null && hlIdx >= 0 && hlIdx < _cboHlColor.Items.Count) _cboHlColor.SelectedIndex = hlIdx;
+                    if (_cboAnnoHlColor != null && hlIdx >= 0 && hlIdx < _cboAnnoHlColor.Items.Count) _cboAnnoHlColor.SelectedIndex = hlIdx;
+                }
+                ApplyLanguage(false);
+            }
+            catch { }
+        }
+
+        private void UpdateToggleButtonTexts()
+        {
+            _btnToggleMacros.Text = _pnlMacros.Visible ? (_isZh ? "快捷宏 ▾" : "Macros ▾") : (_isZh ? "快捷宏 ▸" : "Macros ▸");
+            _btnToggleOpts.Text = _pnlOptions.Visible ? (_isZh ? "▾ 搜索选项与范围" : "▾ Options & Scope") : (_isZh ? "▸ 搜索选项与范围" : "▸ Options & Scope");
+            _btnToggleFmt.Text = _pnlFormat.Visible ? (_isZh ? "▾ 格式条件过滤" : "▾ Format Filter") : (_isZh ? "▸ 格式条件过滤" : "▸ Format Filter");
+        }
+
+        private static readonly Dictionary<string, string> ZhToEnMap = new Dictionary<string, string>
+        {
+            { "搜索模式", "Search Mode" }, { "快捷常用模板", "Quick Templates" },
+            { "查找表达式（Enter 搜索 · Alt+↑↓ 历史）", "Query (Enter search · Alt+↑↓ history)" },
+            { "替换为（Enter 替换选中项 · $1 / $U1 / $i / $h / $y2z / $c2n）", "Replace (Enter replace one · $1/$U1/$i/$h/$y2z/$c2n)" },
+            { "收藏", "Save" }, { "删除", "Del" },
+            { " 搜索文档", " Search" }, { " 高亮全部", " Highlight" }, { " 清除高亮", " Clear HL" },
+            { "高亮颜色:", "HL Color:" }, { "正则表", "Regex Ref" },
+            { " 替换选中并下一处", " Replace & Next" }, { " 全部保格式替换", " Replace All" },
+            { "搜索选项与扫描范围", "Options & Scope" }, { "文档扫描范围", "Document Scope" },
+            { "模糊容错距离:", "Fuzzy distance:" },
+            { "格式条件联合过滤", "Format Filter" }, { "启用", "Enable" }, { "重置", "Reset" },
+            { "高亮状态", "Highlight" }, { "字体颜色", "Font Color" },
+            { "段落样式名", "Paragraph Style" }, { "字体名称", "Font Family" },
+            { "最小字号 (pt)", "Min Size (pt)" }, { "最大字号 (pt)", "Max Size (pt)" },
+            { "忽略大小写 (Alt+C)", "Ignore Case (Alt+C)" }, { "多行匹配 (^/$)", "Multiline (^/$)" }, { "仅当前选区", "Selection Only" },
+            { "忽略全半角", "Full/Half Width" }, { "忽略标点空格", "Ignore Punc/Space" }, { "简繁同搜", "SC/TC Equiv" },
+            { "正文", "Body" }, { "表格", "Tables" }, { "页眉页脚", "Headers/Ftr" }, { "文本框", "TextBoxes" }, { "脚注尾注", "Footnotes" },
+            { "删除方案", "Delete" }, { "保存方案", "Save" },
+            { "每行一条规则：正则 => 替换文本（# 注释，字面请写 \\=>）", "One rule/line: regex => replace (# comment, escape \\=>)" },
+            { "预演命中结果", "Preview Hits" }, { " 一键执行批量清洗", " Run Batch Clean" },
+            { "导出 JSON 方案", "Export JSON" }, { "导入 JSON 方案", "Import JSON" },
+            { "预演具体命中结果（点击可跳转定位）", "Concrete Preview Hits (Click to Jump)" },
+            { "结果自动去重", "Deduplicate" }, { "附带位置与页码", "Include Location" },
+            { " 复制命中文本", " Copy Matches" }, { " 导出 TXT", " Export TXT" }, { " 导出 CSV", " Export CSV" },
+            { "命中提取预览", "Extract Preview" },
+            { "对全部命中项批量永久标注", "Permanent Batch Annotations" },
+            { "批量加粗", "Bold All" }, { "字体标红", "Red Text" }, { "字体标蓝", "Blue Text" }, { "永久高亮", "Highlight All" },
+            { "批量加批注", "Add Comments" },
+            { "正则表达式完整速查表（双击任一行即可直接插入查找框/替换框）", "Complete Regex Reference (Double-click any row to insert)" },
+            { "插入到查找框", "Insert to Query" }, { "插入到替换框", "Insert to Replace" },
+            { "日志", "Logs" }
+        };
+
+        private static void TranslateControlTree(Control root, bool toZh)
+        {
+            foreach (Control c in root.Controls)
+            {
+                if (c is Label || c is Button || c is CheckBox)
+                {
+                    if (c.Tag == null && !string.IsNullOrEmpty(c.Text) && ZhToEnMap.ContainsKey(c.Text))
+                        c.Tag = c.Text;
+                    string zhKey = c.Tag as string;
+                    if (!string.IsNullOrEmpty(zhKey) && ZhToEnMap.ContainsKey(zhKey))
+                        c.Text = toZh ? zhKey : ZhToEnMap[zhKey];
+                }
+                if (c.HasChildren) TranslateControlTree(c, toZh);
+            }
+        }
+
+        private void ApplyLanguage(bool persist)
+        {
+            _lblTitle.Text = _isZh ? "增强搜索" : "Enhanced Search";
+            _btnLang.Text = _isZh ? "EN" : "中文";
+            string[] labels = _isZh
+                ? new[] { "搜索替换", "批量清洗", "提取标注", "正则语法" }
+                : new[] { "Find & Replace", "Batch Clean", "Extract & Tag", "Regex Ref" };
+            for (int i = 0; i < _navBtns.Length; i++) _navBtns[i].Text = labels[i];
+            TranslateControlTree(this, _isZh);
+            UpdateToggleButtonTexts();
+
+            PopulateModeCombo(_cboMode.SelectedIndex);
+            PopulateFuzzyCombo(_cboFuzzyDist.SelectedIndex);
+            PopulateFormatCombos(_cboFmtBold.SelectedIndex, _cboFmtItalic.SelectedIndex, _cboFmtUnderline.SelectedIndex, _cboFmtHl.SelectedIndex);
+            PopulateColorSwatchCombo(_cboHlColor, _cboHlColor != null ? _cboHlColor.SelectedIndex : 0);
+            PopulateColorSwatchCombo(_cboAnnoHlColor, _cboAnnoHlColor != null ? _cboAnnoHlColor.SelectedIndex : 0);
+            PopulateTemplatesCombo();
+            RefreshSavedCombo();
+            RefreshBatchProfileCombo();
+            UpdateModeControls();
+            RebuildQuickExamples();
+            UpdateRegexCatStyles();
+            PopulateRegexRefList();
+            ApplyCueBanners();
+            UpdateToolTips();
+
+            if (_lvResults.Columns.Count >= 3)
+            {
+                _lvResults.Columns[0].Text = _isZh ? "位置" : "Location";
+                _lvResults.Columns[1].Text = _isZh ? "页码" : "Page";
+                _lvResults.Columns[2].Text = _isZh ? "命中与上下文" : "Match & Context";
+            }
+            if (_lvBatchPreview != null && _lvBatchPreview.Columns.Count >= 3)
+            {
+                _lvBatchPreview.Columns[0].Text = _isZh ? "规则" : "Rule";
+                _lvBatchPreview.Columns[1].Text = _isZh ? "位置" : "Location";
+                _lvBatchPreview.Columns[2].Text = _isZh ? "原文命中 ──▶ 替换后预览" : "Original -> Replacement Preview";
+            }
+            if (_lvRegexRef != null && _lvRegexRef.Columns.Count >= 3)
+            {
+                _lvRegexRef.Columns[0].Text = _isZh ? "语法" : "Syntax";
+                _lvRegexRef.Columns[1].Text = _isZh ? "说明" : "Description";
+                _lvRegexRef.Columns[2].Text = _isZh ? "示例" : "Example";
+            }
+
+            if (_matches.Count == 0)
+            {
+                _lblCount.Text = _isZh ? "暂无匹配结果" : "No matches yet";
+                _lblEmptyResults.Text = _isZh
+                    ? "① 选择模式或点上方一键示例  ② 按 Enter 搜索文档\r\n③ 点击命中精准跳转，支持原位替换、批量提取与标注"
+                    : "1. Pick a mode or click an example above  2. Press Enter to search\r\n3. Click any hit to jump, or replace, extract & annotate in batch";
+            }
+            else
+            {
+                RebuildResultsList(null);
+                UpdateMatchCountLabel();
+            }
+
+            if (_batchSummaryIsDefault)
+            {
+                _lblBatchSummaryLine.Text = _isZh
+                    ? "点击「预演命中结果」可查看每条规则的具体命中内容与替换前后对比。"
+                    : "Click 'Preview Hits' to inspect concrete matches and before -> after diffs.";
+                _lblBatchEmpty.Text = _isZh
+                    ? "暂无预演结果\r\n点击上方「预演命中结果」查看每条规则的具体命中与替换对比"
+                    : "No preview results yet\r\nClick 'Preview Hits' above to inspect concrete matches & diffs";
+            }
+            if (!_isZh && _txtComment.Text == "请复核") _txtComment.Text = "Please review";
+            else if (_isZh && _txtComment.Text == "Please review") _txtComment.Text = "请复核";
+
+            if (_lblStatus.Text.StartsWith("就绪") || _lblStatus.Text.StartsWith("Ready"))
+                _lblStatus.Text = _isZh ? "就绪 · Ctrl+F 查找 · F3/Shift+F3 跳转" : "Ready · Ctrl+F Find · F3/Shift+F3 Next/Prev";
+
+            RefreshExtractPreview();
+            if (persist) PersistData();
+        }
+
+        private void SetStatus(string msg, bool isErr = false)
+        {
+            _lblStatus.Text = msg;
+            _lblStatus.ForeColor = isErr ? ColDanger : ColBlue;
+        }
+    }
+}

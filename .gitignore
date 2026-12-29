@@ -1,0 +1,21 @@
+# Build outputs & binaries (published via Releases)
+/dist/
+*.exe
+*.dll
+*.pdb
+*.ico
+
+# Rust build artifacts
+/rust-core/target/
+**/*.rs.bk
+
+# .NET / IDE / OS
+bin/
+obj/
+.vs/
+.vscode/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+*.log

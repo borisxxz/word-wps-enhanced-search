@@ -1,0 +1,99 @@
+# Enhanced Search for Word & WPS（Word / WPS 增强搜索插件）
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Host-Microsoft%20Word%20%7C%20WPS%20Office-2563eb.svg)](#安装与使用--quick-install)
+[![Core](https://img.shields.io/badge/Core-Rust%20%2B%20WinForms%20(Zero%20Browser)-orange.svg)](#技术架构--architecture)
+
+一款免费开源、免登录、**零浏览器内核（无 WebView2 / Electron）** 的 **Microsoft Word & WPS 文字** 高性能增强搜索、正则替换与批量清洗插件。
+
+A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in that brings full Regex, Chinese office macros, Boolean/NEAR proximity search, SC/TC fuzzy matching, format-aware filtering, and multi-rule batch cleaning to **Microsoft Word** and **WPS Office**.
+
+---
+
+## 安装与使用 / Quick Install
+
+### Windows（Word + WPS 通用，推荐下载 GUI 安装包）
+1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest)（或国内镜像 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases)）下载最新版 **`WordEnhancedSearch-Setup-v1.1.0.exe`**（仅约 1.1 MB）。
+2. 双击运行图形化安装向导（**无需管理员权限**，自动检测本机 Word 与 WPS 并以无损方式写入 WPS `AddinsWL` 白名单，绝不影响其他插件）。
+3. 打开 Microsoft Word 或 WPS 文字，即可在顶部功能区看到 **「增强搜索 / Enhanced Search」** 选项卡。
+4. 如需卸载：直接在 Windows **「设置 → 应用 → 已安装的应用」** 中点击卸载，或重新运行安装程序选择卸载。
+
+> **WPS 首次提示**：如果 WPS 首次未加载第三方 COM 插件，请在 WPS「文件 → 选项 → 信任中心」勾选 **“启用所有第三方 COM 加载项”** 后重启 WPS。
+
+### macOS / Linux（WPS 文字 JSAPI 离线版）
+```bash
+chmod +x installers/install-wps-js.sh installers/uninstall-wps-js.sh
+./installers/install-wps-js.sh
+```
+
+---
+
+## 核心功能 / Key Features
+
+### 1. 四种搜索模式（Rust `fancy-regex` 原生引擎）
+- **正则 + 中文办公宏 (`Regex + Macros`)**：完整支持环视（`(?=...)`、`(?<=...)`）、`\K`、非贪婪匹配、捕获组与反向引用，并内置 10 个一键中文办公快捷宏：
+  `\zh`（中文字符）、`\punc`（中英标点）、`\date`（日期）、`\phone`（手机号）、`\email`（邮箱）、`\money`（金额）、`\bracket`（中英括号）、`\num`（数字）、`\url`（网址）、`\clause`（第X条/章/款）。
+- **布尔 / 邻近检索 (`Boolean / NEAR`)**：支持 `AND` / `OR` / `NOT`、括号分组、短语引号及 `NEAR/N` 词距共现检索（如 `"甲方" NEAR/15 "违约金"`）。
+- **宽松 / 模糊模式 (`Fuzzy / SC-TC`)**：支持 `*`/`?` 通配、忽略全半角、忽略标点空格、简繁同搜与拼写容错（Levenshtein 1–2 字符），全部匹配偏移精确映射回 Word UTF-16 Range。
+- **仅按格式查找 (`Format-Only`)**：无需输入关键字，按加粗、斜体、下划线、字体颜色、高亮色、字号区间、字体名或段落样式联合检索。
+
+### 2. 原位保格式替换、7 色高亮与批量清洗
+- **增强替换语法**：支持 `$0`、`$1`、`$U1`（大写）、`$L1`（小写）、`$i`（递增序号）、`$h(0)`（全角转半角）、`$y2z(0)`（英文标点转中文）、`$c2n(0)`（中文数字转阿拉伯数字）。
+- **原位保格式替换 & 单步撤销**：采用倒序子 Range 替换保留原有字体格式，批量操作包裹在单步 `Ctrl+Z` 撤销记录中。
+- **7 色无损高亮**：支持黄、绿、青、粉、蓝、灰、红 7 色选择，支持“高亮全部 / 清除临时高亮”与针对命中结果的“永久高亮 / 加粗 / 标色 / 加批注 / 导出 TXT & CSV”。
+- **批量多规则清洗方案**：支持多规则按序执行、JSON 导入导出，点击 **「预演命中」** 可直接列出具体命中片段与替换前后对照（`原文本 -> 替换后`），双击即可在文档中精准跳转。
+
+### 3. 内置 67 条正则语法速查表 & 情境式指引
+- 独立 **「正则语法 / Regex Ref」** 标签页（也可从 Ribbon 顶部一键打开），按类别整理 **67 条** 语法规则与 **10 条复合实战配方**（例如“以指定词开头到指定字/行尾”、“提取括号内容不带括号”、“匹配未后跟某词”等），支持实时筛选、双击一键插入表达式。
+- 各功能区域旁内嵌就近 `?` 指南按钮，点击即看当前功能的使用要点与示例；界面支持 **中文 / English** 一键完整切换。
+
+---
+
+## 技术架构 / Architecture
+
+| 层级 | 技术栈 | 说明 |
+|---|---|---|
+| 核心搜索引擎 | Rust (`rust-core/`, `fancy-regex`) | 编译为原生 `enhanced_search_core.dll`，零 GC、毫秒级扫描、完整 UTF-16 偏移映射 |
+| Windows 宿主插件 | C# / .NET Framework 4.x WinForms COM (`win-com/`) | 零 WebView2 进程、原生 32 位透明 Ribbon 图标、490 DIP 自适应停靠任务窗格 |
+| macOS / Linux | 零框架原生 JS + WPS JSAPI (`wps-js/`, `core/`) | 与 Windows 版功能同步的纯前端离线加载项 |
+| Windows 安装程序 | 单文件自解压 GUI 向导 (`installers/gui-setup/`) | Per-Monitor V2 DPI、自动检测宿主、幂等 `AddinsWL` 写入、标准 Windows 卸载注册 |
+
+---
+
+## 从源码构建与测试 / Build from Source
+
+### 前置依赖（Windows）
+- Rust 工具链（`stable-x86_64-pc-windows-gnu` 或 MSVC）
+- Windows 自带 `.NET Framework 4.x` (`csc.exe`，无需额外安装 Visual Studio)
+- Node.js 18+（可选，用于运行 JS 核心单元测试）
+
+### 编译插件与单文件 GUI 安装包
+```powershell
+# 1. 编译 Rust 核心 + C# COM 插件 + WPS JSAPI 产物
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+
+# 2. 打包单文件图形化安装包（输出到 dist\WordEnhancedSearch-Setup-v1.1.0.exe）
+powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
+```
+
+### 静默安装 / 卸载参数（适合批量部署）
+```powershell
+WordEnhancedSearch-Setup-v1.1.0.exe --silent
+WordEnhancedSearch-Setup-v1.1.0.exe --silent --dir="D:\Tools\WordEnhancedSearch"
+WordEnhancedSearch-Setup-v1.1.0.exe --uninstall --silent
+WordEnhancedSearch-Setup-v1.1.0.exe --uninstall --silent --purge
+```
+
+### 运行测试
+```powershell
+cd rust-core; cargo test
+node --test tests/search-engine.test.js
+powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
+powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
+```
+
+---
+
+## 开源协议 / License
+
+本项目采用 [MIT License](LICENSE) 开源。

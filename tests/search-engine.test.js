@@ -1,0 +1,243 @@
+'use strict';
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+
+const ScTc = require('../core/src/engine/sc-tc.js');
+const Macros = require('../core/src/engine/macros.js');
+const Bool = require('../core/src/engine/boolean.js');
+const Fuzzy = require('../core/src/engine/fuzzy.js');
+const Replacer = require('../core/src/engine/replacer.js');
+const Engine = require('../core/src/engine/search-engine.js');
+
+const SAMPLE_SEGMENTS = [
+  {
+    id: 'body:1',
+    storyType: 'body',
+    locationLabel: '正文 P1',
+    page: 1,
+    styleName: '标题 1',
+    text: '第十二条 合同价款为 ¥120,000.00，签署日期 2026年12月28日。',
+    runs: [
+      { start: 0, end: 10, bold: true, italic: false, underline: false, color: '#000000', highlight: 'none', fontName: '微软雅黑', fontSize: 16 },
+      { start: 10, end: 21, bold: true, italic: false, underline: false, color: '#DC2626', highlight: 'yellow', fontName: '微软雅黑', fontSize: 16 },
+      { start: 21, end: 38, bold: false, italic: false, underline: false, color: '#000000', highlight: 'none', fontName: '宋体', fontSize: 11 }
+    ]
+  },
+  {
+    id: 'table:1:1:1',
+    storyType: 'table',
+    locationLabel: '表1 R1C1',
+    page: 1,
+    styleName: '正文',
+    text: '甲方應於到期前履行合約，若違約需承擔相應賠償責任，聯繫郵箱 test@demo.com，電話 13912345678。',
+    runs: [
+      { start: 0, end: 57, bold: false, italic: false, underline: false, color: '#000000', highlight: 'none', fontName: '宋体', fontSize: 10.5 }
+    ]
+  },
+  {
+    id: 'body:2',
+    storyType: 'body',
+    locationLabel: '正文 P2',
+    page: 2,
+    styleName: '正文',
+    text: 'Hello   WORLD (draft copy) ＡＢＣ１２３ — see “Machine Lerning” notes.',
+    runs: [
+      { start: 0, end: 64, bold: false, italic: true, underline: false, color: '#2563EB', highlight: 'none', fontName: 'Calibri', fontSize: 12 }
+    ]
+  }
+];
+
+describe('Plugin 1: Enhanced Search Engine', () => {
+  it('expands regex macros while preserving escaped backslashes', () => {
+    const exp = Macros.expandMacros('\\money and \\\\money');
+    assert.ok(exp.includes('人民币'));
+    assert.ok(exp.endsWith('\\\\money'));
+
+    const resMoney = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\money' });
+    assert.equal(resMoney.matches.length, 1);
+    assert.equal(resMoney.matches[0].matchText, '¥120,000.00');
+
+    const resDate = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\date' });
+    assert.equal(resDate.matches[0].matchText, '2026年12月28日');
+
+    const resPhone = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\phone' });
+    assert.equal(resPhone.matches[0].matchText, '13912345678');
+
+    const resEmail = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\email' });
+    assert.equal(resEmail.matches[0].matchText, 'test@demo.com');
+
+    const resClause = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\clause' });
+    assert.equal(resClause.matches[0].matchText, '第十二条');
+  });
+
+  it('supports PCRE \\K reset match start', () => {
+    const res = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '签署日期 \\K\\date' });
+    assert.equal(res.matches.length, 1);
+    assert.equal(res.matches[0].matchText, '2026年12月28日');
+  });
+
+  it('parses and evaluates Boolean + NEAR proximity + SC/TC equivalence', () => {
+    const resNear = Engine.runSearch(SAMPLE_SEGMENTS, {
+      mode: 'boolean',
+      query: '(甲方 OR 乙方) AND (违约 NEAR/10 赔偿) NOT 草案',
+      scTcEquiv: true
+    });
+    assert.ok(resNear.matches.length >= 2);
+    assert.equal(resNear.matches[0].segmentId, 'table:1:1:1');
+
+    const resExcluded = Engine.runSearch(SAMPLE_SEGMENTS, {
+      mode: 'boolean',
+      query: 'Hello AND NOT draft',
+      ignoreCase: true
+    });
+    assert.equal(resExcluded.matches.length, 0);
+  });
+
+  it('handles loose full/half-width, SC/TC, punctuation-insensitive and Levenshtein fuzzy search', () => {
+    const resWidth = Engine.runSearch(SAMPLE_SEGMENTS, {
+      mode: 'fuzzy',
+      query: 'abc123',
+      ignoreCase: true,
+      ignoreFullHalf: true
+    });
+    assert.equal(resWidth.matches.length, 1);
+    assert.equal(resWidth.matches[0].matchText, 'ＡＢＣ１２３');
+
+    const resFuzzy = Engine.runSearch(SAMPLE_SEGMENTS, {
+      mode: 'fuzzy',
+      query: 'Machine Learning',
+      ignoreCase: true,
+      fuzzyDistance: 1
+    });
+    assert.equal(resFuzzy.matches.length, 1);
+    assert.equal(resFuzzy.matches[0].matchText, 'Machine Lerning');
+  });
+
+  it('filters matches by format conditions (bold, red color, style, font size)', () => {
+    const resRedBold = Engine.runSearch(SAMPLE_SEGMENTS, {
+      mode: 'regex',
+      query: '\\money',
+      formatFilter: { bold: true, color: '#DC2626', styleName: '标题' }
+    });
+    assert.equal(resRedBold.matches.length, 1);
+
+    const resWrongColor = Engine.runSearch(SAMPLE_SEGMENTS, {
+      mode: 'regex',
+      query: '\\money',
+      formatFilter: { bold: true, color: '#2563EB' }
+    });
+    assert.equal(resWrongColor.matches.length, 0);
+
+    const resFormatOnly = Engine.runSearch(SAMPLE_SEGMENTS, {
+      mode: 'formatOnly',
+      query: '',
+      formatFilter: { italic: true, fontName: 'Calibri' }
+    });
+    assert.equal(resFormatOnly.matches.length, 1);
+    assert.equal(resFormatOnly.matches[0].segmentId, 'body:2');
+  });
+
+  it('builds replacement plans with capture groups, $U/$L, $i, $h, $y2z, $c2n sorted back-to-front', () => {
+    const resClause = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '第([一二三四五六七八九十]+)条' });
+    const plan = Engine.buildReplacePlan(resClause.matches, '第$c2n(1)条 [#$i]');
+    assert.equal(plan[0].newText, '第12条 [#1]');
+
+    const resWords = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '(Hello)|(WORLD)' });
+    const plan2 = Engine.buildReplacePlan(resWords.matches, '$L0-$i(10,5)');
+    assert.equal(plan2.length, 2);
+    // Back-to-front ordering in same segment
+    assert.ok(plan2[0].start > plan2[1].start);
+    assert.equal(plan2[1].newText, 'hello-10');
+    assert.equal(plan2[0].newText, 'world-15');
+
+    assert.equal(ScTc.enToCnPunc('(a,b)'), '（a，b）');
+    assert.equal(ScTc.toHalfWidth('ＡＢ１２'), 'AB12');
+  });
+
+  it('parses and previews batch multi-rule cleaning', () => {
+    const rules = Replacer.parseBatchRulesText('# comment\n[ ]{2,} =>  \n\\(([^()]+)\\) => （$1）');
+    assert.equal(rules.length, 2);
+    assert.equal(rules[0].replace, ' ');
+    const preview = Engine.previewBatchRules(SAMPLE_SEGMENTS, rules);
+    assert.equal(preview.summary[0].count, 1);
+    assert.equal(preview.summary[1].count, 1);
+    assert.equal(preview.summary[1].samples.length, 1);
+    assert.equal(preview.summary[1].samples[0].matchText, '(draft copy)');
+    assert.equal(preview.summary[1].samples[0].newText, '（draft copy）');
+    assert.equal(preview.summary[1].samples[0].locationLabel, '正文 P2');
+    assert.ok(preview.segments[2].text.includes('Hello WORLD （draft copy）'));
+  });
+
+  it('handles \\K with prefix capturing groups, fuzzy punc/wildcards, and WPS adapter parity', () => {
+    const resKGroup = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '(签署|签订)日期 \\K(\\d{4})年' });
+    assert.equal(resKGroup.matches.length, 1);
+    assert.equal(resKGroup.matches[0].matchText, '2026年');
+
+    const resPunc = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'fuzzy', query: 'draftcopy', ignoreCase: true, ignorePuncSpace: true });
+    assert.equal(resPunc.matches.length, 1);
+    assert.equal(resPunc.matches[0].matchText, 'draft copy');
+
+    const resWild = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'fuzzy', query: 'Hello*WORLD', ignoreCase: false });
+    assert.equal(resWild.matches.length, 1);
+
+    const resNearTooFar = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'boolean', query: '甲方 NEAR/2 賠償', scTcEquiv: true });
+    assert.equal(resNearTooFar.matches.length, 0);
+
+    // WPS search adapter parity: Endnotes scan & 'none' highlight -> 0 (not 7)
+    let lastHlSet = -1;
+    const mkRange = (text, start, end, hl = 0) => {
+      const obj = {
+        Text: text, Start: start, End: end, HighlightColorIndex: hl,
+        Font: { Bold: 0, Italic: 0, Underline: 0, Color: 0, Name: '宋体', Size: 11 },
+        Style: { NameLocal: '正文' }, Information: () => 1,
+        SetRange(s, e) { this.Start = s; this.End = e; },
+        get Duplicate() { return mkRange(this.Text, this.Start, this.End, this.HighlightColorIndex); }
+      };
+      return new Proxy(obj, { set(t, k, v) { if (k === 'HighlightColorIndex') lastHlSet = v; t[k] = v; return true; } });
+    };
+    const endnoteRng = mkRange('Endnote hit\r', 0, 12, 7);
+    global.Application = {
+      ActiveDocument: {
+        Paragraphs: { Count: 0 }, Tables: { Count: 0 }, Sections: { Count: 0 }, Shapes: { Count: 0 },
+        Footnotes: { Count: 0 },
+        Endnotes: { Count: 1, Item: () => ({ Range: { Paragraphs: { Count: 1, Item: () => ({ Range: endnoteRng }) } } }) }
+      }
+    };
+    require('../wps-js/wps-search-adapter.js');
+    const ext = global.WpsSearchHost.invoke('doc.extractSegments', { body: false, tables: false, headersFooters: false, textBoxes: false, footnotes: true });
+    assert.equal(ext.segments.length, 1);
+    global.WpsSearchHost.invoke('doc.annotateMatches', {
+      matches: [{ segmentId: ext.segments[0].id, start: 0, length: 7 }],
+      action: { type: 'highlight', color: 'none' }
+    });
+    assert.equal(lastHlSet, 0);
+    delete global.Application;
+  });
+
+  it('exports deduplicated TXT and CSV cleanly (with formula-injection guard)', () => {
+    const res = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\d+' });
+    const csv = Engine.exportMatches(res.matches, 'csv', { dedupe: true });
+    assert.ok(csv.startsWith('Location,Page,Match,Context'));
+    assert.ok(csv.includes('13912345678'));
+    const csvFormula = Engine.exportMatches([{ locationLabel: 'P1', page: 1, matchText: '=SUM(A1)', before: '', after: '' }], 'csv', {});
+    assert.ok(csvFormula.includes("\"'=SUM(A1)\""));
+  });
+
+  it('matches Rust core parity (sc-tc 實現/為什麼, \\money ¥10000, [^\\zh], \\K group index, $c2n 亿, boolean overlap & self-NEAR)', () => {
+    const segs = [
+      { id: 'p1', storyType: 'body', locationLabel: 'P1', page: 1, styleName: '', text: '金额 ¥10000，實現目標，為什麼最後在這裡恢復聯繫，barfoobar，only one foo', runs: [] }
+    ];
+    assert.equal(Engine.runSearch(segs, { mode: 'regex', query: '\\money' }).matches[0].matchText, '¥10000');
+    assert.ok(Engine.runSearch(segs, { mode: 'regex', query: '[^\\zh]+' }).matches.some(m => m.matchText.includes('¥10000')));
+    assert.equal(Engine.runSearch(segs, { mode: 'fuzzy', query: '实现目标', scTcEquiv: true, fuzzyDistance: 0 }).matches.length, 1);
+    assert.equal(Engine.runSearch(segs, { mode: 'fuzzy', query: '为什么最后在这里恢复联系', scTcEquiv: true, fuzzyDistance: 0 }).matches.length, 1);
+    const kRes = Engine.runSearch(segs, { mode: 'regex', query: '(bar)(foo)\\K(bar)' });
+    assert.equal(kRes.matches.length, 1);
+    assert.deepEqual(kRes.matches[0].groups, ['bar', 'foo', 'bar']);
+    assert.equal(Engine.runSearch(segs, { mode: 'boolean', query: 'foo NEAR/5 foo' }).matches.length, 0);
+    assert.equal(Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'boolean', query: '(甲方 NEAR/15 违约) AND 违约', scTcEquiv: true }).matches.length, 1);
+    const rPlan = Engine.buildReplacePlan([{ segmentId: 'p1', start: 0, end: 5, matchText: '一万零十二 一亿零五万 壹佰贰拾', groups: [] }], '$c2n(0)');
+    assert.equal(rPlan[0].newText, '10012 100050000 120');
+    assert.equal(Engine.validateQuery({ mode: 'regex', query: '[unclosed' }).valid, false);
+  });
+});

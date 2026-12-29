@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>增强搜索 / Enhanced Search</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span data-i18n="appTitle">增强搜索</span>
+        <span class="badge" id="hostBadge">WPS</span>
+      </div>
+      <button class="lang-btn" id="btnLangToggle" title="Switch Language">EN</button>
+    </header>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" role="tab" data-tab="search" data-i18n="tabSearch">搜索替换</button>
+      <button class="tab-btn" role="tab" data-tab="batch" data-i18n="tabBatch">批量清洗</button>
+      <button class="tab-btn" role="tab" data-tab="extract" data-i18n="tabExtract">提取标注</button>
+      <button class="tab-btn" role="tab" data-tab="regexref" data-i18n="tabRegexRef">正则语法</button>
+    </nav>
+
+    <main class="main-body">
+      <!-- TAB 1: SEARCH & REPLACE (Fixed split column: top controls + independently scrollable results!) -->
+      <section class="tab-pane tab-pane-split active" id="pane-search">
+        <div class="search-controls-scroll">
+          <div class="card">
+            <div class="row" style="justify-content:space-between;">
+              <div class="mode-pills" id="modePills" style="flex:1;">
+                <button class="mode-pill active" data-mode="regex" data-i18n="modeRegex">正则 + 宏</button>
+                <button class="mode-pill" data-mode="boolean" data-i18n="modeBoolean">布尔 / 邻近</button>
+                <button class="mode-pill" data-mode="fuzzy" data-i18n="modeFuzzy">宽松 / 模糊</button>
+                <button class="mode-pill" data-mode="formatOnly" data-i18n="modeFormat">仅按格式</button>
+              </div>
+              <button class="ctx-help-btn" data-help="mode" type="button" title="Search modes">?</button>
+            </div>
+
+            <div class="row" style="justify-content:space-between;">
+              <span class="hint-text" data-i18n="modeRegex">正则 + 宏</span>
+              <button class="btn-link-xs" id="btnJumpRegexRef" data-i18n="btnOpenRegexRef" type="button">正则表</button>
+            </div>
+            <textarea id="txtQuery" class="mono" rows="2" aria-label="Search Query"></textarea>
+            <div class="quick-try-row" id="quickExamples"></div>
+            <div class="query-hint" id="queryHint" style="display:none;"></div>
+
+            <div class="row">
+              <input type="text" id="txtReplace" class="mono" aria-label="Replace Text" />
+              <button class="ctx-help-btn" data-help="replace" type="button" title="Replace directives">?</button>
+              <button class="btn btn-sm" id="btnSavePreset" data-i18n="btnSavePreset" title="收藏当前模式与表达式">收藏</button>
+            </div>
+
+            <div class="row-wrap" id="searchOptsRow">
+              <label class="chk" title="Alt+C"><input type="checkbox" id="chkIgnoreCase" /> <span data-i18n="optIgnoreCase">忽略大小写</span></label>
+              <label class="chk"><input type="checkbox" id="chkMultiline" checked /> <span data-i18n="optMultiline">多行</span></label>
+              <label class="chk"><input type="checkbox" id="chkSelectionOnly" /> <span data-i18n="optSelectionOnly">仅选区</span></label>
+            </div>
+
+            <div class="row-wrap" id="looseOptsRow" style="display:none;">
+              <label class="chk"><input type="checkbox" id="chkFullHalf" checked /> <span data-i18n="optFullHalf">忽略全半角</span></label>
+              <label class="chk"><input type="checkbox" id="chkPuncSpace" /> <span data-i18n="optPuncSpace">忽略标点空格</span></label>
+              <label class="chk"><input type="checkbox" id="chkScTc" checked /> <span data-i18n="optScTc">简繁同搜</span></label>
+              <label class="chk">
+                <span data-i18n="optFuzzyDist">模糊容错</span>:
+                <select id="selFuzzyDist" style="width:auto;padding:2px 6px;">
+                  <option value="0">0</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="row">
+              <button class="btn btn-primary" style="flex:1.3;" id="btnSearch" data-i18n="btnSearch" title="Enter">搜索</button>
+              <button class="btn btn-sm" style="flex:1;" id="btnHighlight" data-i18n="btnHighlight">高亮全部</button>
+              <button class="btn btn-sm" style="flex:1;" id="btnClearHighlight" data-i18n="btnClearHighlight" title="Esc">清高亮</button>
+            </div>
+            <div class="row">
+              <span class="hint-text" data-i18n="hlColorLabel" style="white-space:nowrap;">高亮颜色</span>
+              <select id="selHlColor" style="flex:1;">
+                <option value="yellow">黄色</option>
+                <option value="green">浅绿</option>
+                <option value="turquoise">青色</option>
+                <option value="pink">粉红</option>
+                <option value="blue">蓝色</option>
+                <option value="red">红色</option>
+                <option value="gray">浅灰</option>
+              </select>
+              <button class="ctx-help-btn" data-help="highlight" type="button" title="Highlight colors">?</button>
+            </div>
+            <div class="row">
+              <button class="btn btn-sm" style="flex:1;" id="btnReplaceOne" data-i18n="btnReplaceSelected">替换选中并下一处</button>
+              <button class="btn btn-sm btn-danger" style="flex:1;" id="btnReplaceAll" data-i18n="btnReplaceAll">全部保格式替换</button>
+            </div>
+
+            <details class="fold" id="foldMacros">
+              <summary><span data-i18n="macrosTitle">快捷宏 / 常用模板</span><span class="chev">▾</span></summary>
+              <div class="chips" id="macroChips"></div>
+              <div class="chips" id="templateChips" style="margin-top:6px;"></div>
+            </details>
+
+            <details class="fold">
+              <summary><span data-i18n="scopeTitle">文档扫描范围</span><span class="chev">▾</span></summary>
+              <div class="row-wrap">
+                <label class="chk"><input type="checkbox" id="scopeBody" checked /> <span data-i18n="scopeBody">正文</span></label>
+                <label class="chk"><input type="checkbox" id="scopeTables" checked /> <span data-i18n="scopeTables">表格</span></label>
+                <label class="chk"><input type="checkbox" id="scopeHeaders" checked /> <span data-i18n="scopeHeaders">页眉页脚</span></label>
+                <label class="chk"><input type="checkbox" id="scopeTextBoxes" checked /> <span data-i18n="scopeTextBoxes">文本框</span></label>
+                <label class="chk"><input type="checkbox" id="scopeFootnotes" checked /> <span data-i18n="scopeFootnotes">脚注尾注</span></label>
+              </div>
+            </details>
+
+            <details class="fold" id="foldFormat">
+              <summary><span data-i18n="formatFilterTitle">格式条件过滤</span><span class="row" style="gap:6px;"><button class="ctx-help-btn" data-help="format" type="button" onclick="event.stopPropagation()">?</button><span class="chev">▾</span></span></summary>
+              <div class="grid-2">
+                <label class="mini-field"><span data-i18n="fmtBold">加粗</span>
+                  <select id="fmtBold"><option value="any">不限</option><option value="true">是</option><option value="false">否</option></select>
+                </label>
+                <label class="mini-field"><span data-i18n="fmtItalic">斜体</span>
+                  <select id="fmtItalic"><option value="any">不限</option><option value="true">是</option><option value="false">否</option></select>
+                </label>
+                <label class="mini-field"><span data-i18n="fmtUnderline">下划线</span>
+                  <select id="fmtUnderline"><option value="any">不限</option><option value="true">是</option><option value="false">否</option></select>
+                </label>
+                <label class="mini-field"><span data-i18n="fmtHighlight">高亮</span>
+                  <select id="fmtHighlight">
+                    <option value="any">不限</option>
+                    <option value="highlighted">任意高亮</option>
+                    <option value="none">无高亮</option>
+                    <option value="yellow">黄色</option>
+                  </select>
+                </label>
+                <label class="mini-field"><span data-i18n="fmtColor">字体色</span>
+                  <input type="text" id="fmtColor" placeholder="#DC2626 / COLORED" />
+                </label>
+                <label class="mini-field"><span data-i18n="fmtStyle">样式名</span>
+                  <input type="text" id="fmtStyle" placeholder="标题 1 / Heading" />
+                </label>
+                <label class="mini-field"><span data-i18n="fmtSizeMin">最小字号</span>
+                  <input type="number" id="fmtSizeMin" step="0.5" placeholder="pt" />
+                </label>
+                <label class="mini-field"><span data-i18n="fmtSizeMax">最大字号</span>
+                  <input type="number" id="fmtSizeMax" step="0.5" placeholder="pt" />
+                </label>
+              </div>
+              <div class="row" style="margin-top:6px;">
+                <input type="text" id="fmtFont" placeholder="字体名 / Font" />
+                <button class="btn btn-sm" id="btnResetFmt" data-i18n="fmtReset">重置</button>
+              </div>
+            </details>
+
+            <details class="fold">
+              <summary><span data-i18n="savedTitle">收藏表达式（右键删除）</span><span class="chev">▾</span></summary>
+              <div class="chips" id="savedList"></div>
+            </details>
+          </div>
+        </div>
+
+        <div class="results-pane">
+          <div class="results-header">
+            <span id="resultsCount">暂无匹配结果</span>
+            <div class="row" style="gap:4px;">
+              <button class="btn btn-xs" id="btnPrevMatch" title="上一处 (Shift+F3)">▲</button>
+              <button class="btn btn-xs" id="btnNextMatch" title="下一处 (F3)">▼</button>
+            </div>
+          </div>
+          <div class="results-list" id="resultsList">
+            <div class="empty-box" data-i18n="resultsEmpty">输入条件后按 Enter 搜索（支持 \money · 布尔 NEAR · 简繁模糊）</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: BATCH RULES -->
+      <section class="tab-pane tab-pane-scroll" id="pane-batch">
+        <div class="card">
+          <div class="card-title" data-i18n="batchTitle">批量多规则清洗方案</div>
+          <div class="row">
+            <select id="selBatchProfile" style="flex:1;"></select>
+            <button class="btn btn-sm btn-danger" id="btnDelProfile" title="删除方案">×</button>
+          </div>
+          <div class="row">
+            <input type="text" id="txtProfileName" placeholder="方案名称" />
+            <button class="btn btn-sm" id="btnSaveProfile" data-i18n="batchSave">保存方案</button>
+          </div>
+          <div class="row" style="justify-content:space-between;">
+            <div class="hint-text" data-i18n="batchHint">每行一条规则：正则 => 替换文本（# 注释，字面请写 \=>）</div>
+            <button class="ctx-help-btn" data-help="batch" type="button" title="Batch rules help">?</button>
+          </div>
+          <textarea id="txtBatchRules" class="mono" rows="8"># 示例：合并多余空格并统一括号
+[ \t\u3000]{2,} =>  
+\(([^()]+)\) => （$1）</textarea>
+          <div class="grid-2">
+            <button class="btn btn-sm" id="btnPreviewBatch" data-i18n="batchPreview">预演命中统计</button>
+            <button class="btn btn-primary btn-sm" id="btnRunBatch" data-i18n="batchRun">一键执行清洗</button>
+          </div>
+          <div class="grid-2">
+            <button class="btn btn-sm" id="btnExportProfiles" data-i18n="batchExport">导出 JSON</button>
+            <button class="btn btn-sm" id="btnImportProfiles" data-i18n="batchImport">导入 JSON</button>
+            <input type="file" id="fileImportProfiles" accept=".json" style="display:none;" />
+          </div>
+          <div class="sub-hdr" id="lblBatchReport" data-i18n="batchReport">预演与执行报告</div>
+          <div id="batchSummary" class="report-box">点击「预演命中统计」可无损查看各规则命中数；执行清洗合并为单步 Ctrl+Z 撤销。</div>
+        </div>
+      </section>
+
+      <!-- TAB 3: EXTRACT & ANNOTATE -->
+      <section class="tab-pane tab-pane-scroll" id="pane-extract">
+        <div class="card">
+          <div class="card-title" data-i18n="extractTitle">命中项提取与导出</div>
+          <div class="row-wrap">
+            <label class="chk"><input type="checkbox" id="chkDedupe" /> <span data-i18n="extractDedupe">结果自动去重</span></label>
+            <label class="chk"><input type="checkbox" id="chkWithLoc" checked /> <span data-i18n="extractWithLoc">附带位置/页码</span></label>
+          </div>
+          <div class="row">
+            <button class="btn btn-primary btn-sm" style="flex:1.2;" id="btnCopyMatches" data-i18n="extractCopy">复制命中文本</button>
+            <button class="btn btn-sm" style="flex:1;" id="btnExportTxt" data-i18n="extractExportTxt">导出 TXT</button>
+            <button class="btn btn-sm" style="flex:1;" id="btnExportCsv" data-i18n="extractExportCsv">导出 CSV</button>
+          </div>
+          <div class="sub-hdr" id="lblExtractHdr">命中提取预览</div>
+          <textarea id="txtExtractPreview" class="mono" rows="8" readonly></textarea>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <div class="card-title" data-i18n="annotateTitle">对全部命中项批量标注</div>
+            <button class="ctx-help-btn" data-help="annotate" type="button" title="Batch annotate help">?</button>
+          </div>
+          <div class="grid-3">
+            <button class="btn btn-sm" id="btnAnnoBold" data-i18n="annotateBold">批量加粗</button>
+            <button class="btn btn-sm" id="btnAnnoRed" data-i18n="annotateRed">字体标红</button>
+            <button class="btn btn-sm" id="btnAnnoBlue" data-i18n="annotateBlue">字体标蓝</button>
+          </div>
+          <div class="row">
+            <select id="selAnnoHlColor" style="width:110px;flex-shrink:0;">
+              <option value="yellow">黄色</option>
+              <option value="green">浅绿</option>
+              <option value="turquoise">青色</option>
+              <option value="pink">粉红</option>
+              <option value="blue">蓝色</option>
+              <option value="red">红色</option>
+              <option value="gray">浅灰</option>
+            </select>
+            <button class="btn btn-sm" style="flex:1;" id="btnAnnoHl" data-i18n="annotateYellowHl">永久高亮</button>
+          </div>
+          <div class="row">
+            <input type="text" id="txtCommentBody" value="请复核" />
+            <button class="btn btn-sm btn-primary" id="btnAnnoComment" data-i18n="annotateComment">批量加批注</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: REGEX SYNTAX REFERENCE TABLE -->
+      <section class="tab-pane tab-pane-split" id="pane-regexref">
+        <div class="card" style="flex:1;min-height:0;overflow:hidden;">
+          <div class="hint-text" data-i18n="regexRefTip">正则表达式完整速查表（双击任一行即可插入查找框/替换框）</div>
+          <input type="text" id="txtRegexFilter" placeholder="筛选语法或用途（如：数字 / 边界 / 分组 / 金额）..." />
+          <div class="chips" id="regexCatChips"></div>
+          <div class="regex-table-wrap">
+            <table class="regex-table">
+              <thead>
+                <tr>
+                  <th id="thRegexTok">语法</th>
+                  <th id="thRegexDesc">说明</th>
+                  <th id="thRegexEx">示例</th>
+                </tr>
+              </thead>
+              <tbody id="regexRefBody"></tbody>
+            </table>
+          </div>
+          <div class="grid-2">
+            <button class="btn btn-primary btn-sm" id="btnInsertRegexQuery" data-i18n="btnInsertQuery">插入到查找框</button>
+            <button class="btn btn-sm" id="btnInsertRegexReplace" data-i18n="btnInsertReplace">插入到替换框</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span id="statusText" data-i18n="statusReadyBar">就绪 · Ctrl+F 查找 · F3 跳转</span>
+      <span id="statusExtra">v1.1</span>
+    </footer>
+  </div>
+
+  <div class="help-modal" id="helpModal" style="display:none;" role="dialog" aria-modal="true">
+    <div class="help-card">
+      <div class="help-hdr">
+        <strong data-i18n="helpTitle">增强搜索速查指南</strong>
+        <button class="btn btn-xs" id="btnCloseHelp" data-i18n="helpClose">关闭</button>
+      </div>
+      <pre class="help-body" id="helpBody"></pre>
+    </div>
+  </div>
+
+  <!-- Optional WPS JSAPI host adapter when running inside WPS JSAPI -->
+  <script src="../src/engine/sc-tc.js"></script>
+  <script src="../src/engine/macros.js"></script>
+  <script src="../src/engine/boolean.js"></script>
+  <script src="../src/engine/fuzzy.js"></script>
+  <script src="../src/engine/format-filter.js"></script>
+  <script src="../src/engine/replacer.js"></script>
+  <script src="../src/engine/search-engine.js"></script>
+  <script src="../src/i18n/messages.js"></script>
+  <script src="../src/bridge/host-bridge.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

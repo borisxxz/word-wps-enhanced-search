@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<customUI xmlns="http://schemas.microsoft.com/office/2006/01/customui" onLoad="OnAddinLoad">
+  <ribbon startFromScratch="false">
+    <tabs>
+      <tab id="TabEnhancedSearch" label="增强搜索">
+        <group id="GrpEnhancedSearchMain" label="搜索与清洗">
+          <button id="BtnEsTogglePane" label="增强搜索面板" size="large" onAction="OnToggleSearchPane" screentip="打开或关闭增强搜索侧边栏（支持正则宏、布尔邻近、简繁模糊、格式过滤）" />
+          <button id="BtnEsBatch" label="批量清洗方案" size="large" onAction="OnOpenBatchClean" screentip="打开多规则批量正则清洗方案（合并单步 Ctrl+Z 撤销）" />
+          <button id="BtnEsClearHl" label="清除临时高亮" size="normal" onAction="OnClearHighlights" screentip="无损恢复所有临时搜索高亮至原始高亮颜色" />
+          <button id="BtnEsRegexRef" label="正则语法表" size="normal" onAction="OnOpenRegexRef" screentip="打开内置正则表达式语法速查表（支持筛选与一键插入）" />
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>
