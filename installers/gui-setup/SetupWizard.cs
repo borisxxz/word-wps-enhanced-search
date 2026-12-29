@@ -848,7 +848,7 @@ namespace PluginSetup
             // Existing install bar (Upgrade or Uninstall)
             _pnlExisting = new Panel { Location = new Point(S(24), y), Size = new Size(w, S(44)), BackColor = SetupConfig.BrandSoftBg, Visible = false };
             _pnlExisting.Paint += (s, e) => { using (var pen = new Pen(SetupConfig.BrandSoftBorder)) e.Graphics.DrawRectangle(pen, 0, 0, _pnlExisting.Width - 1, _pnlExisting.Height - 1); };
-            _lblExistingNote = new Label { Location = new Point(S(10), S(12)), Size = new Size(w - S(114), S(22)), Font = _fSmall, ForeColor = SetupConfig.BrandAccent, BackColor = Color.Transparent, UseMnemonic = false };
+            _lblExistingNote = new Label { Location = new Point(S(12), S(6)), Size = new Size(w - S(116), S(32)), Font = _fSmall, ForeColor = SetupConfig.BrandAccent, BackColor = Color.Transparent, TextAlign = ContentAlignment.MiddleLeft, UseMnemonic = false };
             _btnGotoUninstall = MakeBtn("卸载插件", false, true);
             _btnGotoUninstall.Location = new Point(w - S(96), S(8));
             _btnGotoUninstall.Size = new Size(S(86), S(28));
@@ -1007,10 +1007,11 @@ namespace PluginSetup
             }
 
             _existingDir = InstallerEngine.GetExistingInstallDir();
-            _pnlExisting.Visible = !string.IsNullOrWhiteSpace(_existingDir);
-            if (_pnlExisting.Visible)
+            bool hasExisting = !string.IsNullOrWhiteSpace(_existingDir);
+            _pnlExisting.Visible = hasExisting;
+            if (hasExisting)
             {
-                _pnlExisting.Top = _pnlRunWarn.Visible ? (_pnlRunWarn.Bottom + S(8)) : _pnlRunWarn.Top;
+                _pnlExisting.Top = running.Count > 0 ? (_pnlRunWarn.Bottom + S(8)) : _pnlRunWarn.Top;
                 _lblExistingNote.Text = _isZh
                     ? "检测到本机已安装此插件：点击下一步可直接覆盖升级"
                     : "Already installed: click Next to upgrade in place";
