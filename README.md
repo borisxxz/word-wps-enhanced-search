@@ -105,16 +105,26 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent
 WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 ```
 
+### 搜索结果与文档切换
+
+修改查找表达式、范围或格式条件后，请重新搜索再替换。执行新的搜索、批量预演或清洗会重新读取段落，先前的命中不再用于跳转或写入。若某处原文已改动，插件会跳过该位置，保留同段内其他仍然有效的结果。
+
+批量清洗期间切换文档会中止后续规则。前面已完成的替换会保留，必要时请切回原文档检查并撤销。WPS 无法显示确认框时会取消需要确认的批量修改。
+
+清除临时高亮只恢复当前文档的颜色。切换文档后可切回原文档再清除。关闭文档前请先清除临时高亮，已失效的范围在下次扫描或清除时会被丢弃。
+
 ### WPS JSAPI 高亮与标注验收（开发版）
 
 在临时文档输入 `cat cat`，搜索 `cat`，再把第一处改成 `dog`。临时高亮和批量标注应只作用于第二处，清除临时高亮应恢复第二处原有颜色。若两处都改动，临时高亮应显示 0 处。原高亮颜色混合或无法读取时会跳过临时高亮，防止清除时覆盖原格式。建议编辑文档后重新搜索。
 
-Node 测试使用模拟范围核对写入、跳过及恢复行为。发布前还需在真实 WPS JSAPI 宿主复核显示和撤销效果。Windows 原生 COM 插件有独立的验收流程。
+Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定位及替换行为。Windows 测试需要先完成双架构构建。真实宿主中的显示和撤销效果由另列的 Office 验收脚本检查。
 
 ### 运行测试
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/search-engine.test.js
+powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
+# 以下两项会启动实际 Office 宿主，须单独运行
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 ```

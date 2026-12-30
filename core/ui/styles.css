@@ -86,7 +86,11 @@ html, body {
   background: var(--surface-alt); color: var(--text-muted); font-size: 12px; font-weight: 600;
   cursor: pointer; text-align: center;
 }
-.mode-pill.active { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.mode-pill.active, #regexCatChips .quick-chip.active {
+  background: var(--primary);
+  color: var(--on-primary);
+  border-color: var(--primary);
+}
 
 input[type="text"], input[type="number"], textarea, select {
   width: 100%; border: 1px solid var(--border); border-radius: 6px;
@@ -274,7 +278,7 @@ details.fold[open] summary { margin-bottom: 7px; }
 .btn, .quick-chip, .chip, .btn-link-xs, label.chk { min-height: 24px; }
 input[type="checkbox"] { accent-color: var(--primary); }
 input[type="text"], input[type="number"], textarea, select { border-color: var(--text-muted); }
-.result-item:focus-visible, summary:focus-visible, .tab-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.result-item:focus-visible, .batch-preview-item:focus-visible, summary:focus-visible, .tab-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 .result-item.selected { border-left-width: 4px; }
 #btnSavePreset { flex: none; white-space: nowrap; }
 #resultsCount { color: var(--primary); font-weight: 700; }

@@ -24,6 +24,7 @@ public static class ArchSmoke
         try
         {
             string arch = IntPtr.Size == 8 ? "x64" : "x86";
+            AdapterRangeSmoke.Run();
             var segs = new List<object>
             {
                 new Dictionary<string, object>
@@ -80,7 +81,7 @@ public static class ArchSmoke
             continue
         }
         $exe = Join-Path $tmp "smoke_$($a.Name).exe"
-        & $a.Csc /nologo /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'EnhancedSearchAddIn.dll')" $csPath
+        & $a.Csc /nologo /codepage:65001 /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'EnhancedSearchAddIn.dll')" $csPath (Join-Path $PSScriptRoot 'adapter-range-smoke.cs')
         if ($LASTEXITCODE -ne 0) { throw "csc failed for $($a.Name)" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "Native $($a.Name) FFI smoke test failed ($LASTEXITCODE)" }

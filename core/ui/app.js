@@ -26,6 +26,8 @@
   };
 
   var validateTimer = null;
+  var scanVersion = 0;
+  var resultOptions = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -33,6 +35,14 @@
     var el = $('statusText');
     el.textContent = text;
     el.className = kind === 'err' ? 'status-err' : (kind === 'ok' ? 'status-ok' : '');
+  }
+
+  function confirmChanges(message) {
+    try {
+      if (typeof window.confirm === 'function') return window.confirm(message) === true;
+    } catch (err) { /* Some host versions disable modal dialogs. */ }
+    setStatus(i18n.getLang() === 'zh-CN' ? '无法显示确认对话框，已取消批量修改' : 'Confirmation unavailable. Batch changes cancelled.', 'err');
+    return false;
   }
 
   function escapeHtml(s) {
@@ -270,7 +280,7 @@
       var b = document.createElement('button');
       b.type = 'button';
       b.className = 'quick-chip' + (activeRegexCat === c[0] ? ' active' : '');
-      if (activeRegexCat === c[0]) { b.style.background = 'var(--primary)'; b.style.color = '#fff'; }
+      b.setAttribute('aria-pressed', String(activeRegexCat === c[0]));
       b.textContent = isZh ? c[1] : c[2];
       b.onclick = function () { activeRegexCat = c[0]; renderRegexRefTable(); };
       catEl.appendChild(b);
@@ -338,6 +348,15 @@
       : (bridge.hostType === 'wps-js' ? i18n.t('hostLabelWps') : i18n.t('hostLabelMock'));
     $('txtReplace').placeholder = i18n.t('replacePlaceholder');
     $('txtProfileName').placeholder = i18n.t('batchProfileName');
+    $('txtProfileName').setAttribute('aria-label', i18n.t('batchProfileName'));
+    $('selHlColor').setAttribute('aria-label', isZh ? '临时高亮颜色' : 'Temporary highlight color');
+    $('selAnnoHlColor').setAttribute('aria-label', isZh ? '永久高亮颜色' : 'Permanent highlight color');
+    $('selBatchProfile').setAttribute('aria-label', isZh ? '批量清洗方案' : 'Batch cleanup profile');
+    $('txtBatchRules').setAttribute('aria-label', isZh ? '批量清洗规则' : 'Batch cleanup rules');
+    $('txtCommentBody').setAttribute('aria-label', isZh ? '批注内容' : 'Comment text');
+    $('txtExtractPreview').setAttribute('aria-label', isZh ? '命中提取预览' : 'Extracted matches');
+    $('txtRegexFilter').setAttribute('aria-label', isZh ? '筛选正则语法' : 'Filter regular expressions');
+    $('fmtFont').setAttribute('aria-label', isZh ? '筛选字体名称' : 'Filter by font name');
     $('txtCommentBody').placeholder = i18n.t('commentPlaceholder');
     if ($('txtCommentBody').value === '请复核' && !isZh) $('txtCommentBody').value = 'Please review';
     else if ($('txtCommentBody').value === 'Please review' && isZh) $('txtCommentBody').value = '请复核';
@@ -545,6 +564,9 @@
   }
 
   function renderResults() {
+    ['btnPrevMatch', 'btnNextMatch', 'btnReplaceOne', 'btnReplaceAll', 'btnHighlight'].forEach(function (id) {
+      $(id).disabled = !state.matches.length;
+    });
     var listEl = $('resultsList');
     var countEl = $('resultsCount');
     var isZh = i18n.getLang() === 'zh-CN';
@@ -605,9 +627,34 @@
     updateExtractPreview();
   }
 
+  function resetResults() {
+    scanVersion++;
+    resultOptions = null;
+    state.matches = [];
+    state.totalSegments = 0;
+    state.selectedMatchIndex = -1;
+    renderResults();
+  }
+
+  function resultsCurrent() {
+    if (resultOptions === JSON.stringify([getScopeOptions(false), getSearchOptions()])) return true;
+    resetResults();
+    setStatus(i18n.getLang() === 'zh-CN' ? '搜索条件已改变，请重新搜索' : 'Search options changed. Run the search again.', 'err');
+    return false;
+  }
+
+  function navigateTo(m) {
+    bridge.call('doc.selectMatch', { segmentId: m.segmentId, start: m.start, length: m.length, expectedText: m.matchText })
+      .then(function (res) {
+        if (res && res.ok === false) setStatus(i18n.getLang() === 'zh-CN'
+          ? '无法定位此结果，请重新搜索或预演' : 'Cannot locate this result. Search or preview again.', 'err');
+      })
+      .catch(function (err) { setStatus(err.message, 'err'); });
+  }
+
   function selectMatch(idx) {
     var m = state.matches[idx];
-    if (!m) return;
+    if (!m || !resultsCurrent()) return;
     state.selectedMatchIndex = idx;
     var items = document.querySelectorAll('.result-item');
     items.forEach(function (el) {
@@ -616,8 +663,7 @@
       el.tabIndex = active ? 0 : -1;
       if (active && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
     });
-    bridge.call('doc.selectMatch', { segmentId: m.segmentId, start: m.start, length: m.length, expectedText: m.matchText })
-      .catch(function (err) { setStatus(err.message, 'err'); });
+    navigateTo(m);
   }
 
   function stepMatch(delta) {
@@ -629,6 +675,8 @@
   }
 
   function executeSearch() {
+    resetResults();
+    var version = scanVersion;
     var isZh = i18n.getLang() === 'zh-CN';
     if (state.mode !== 'formatOnly' && !$('txtQuery').value) {
       setStatus(isZh ? '请输入查找表达式' : 'Enter a search query', 'err');
@@ -640,11 +688,9 @@
     var scope = getScopeOptions(false);
     var opts = getSearchOptions();
     return bridge.call('doc.extractSegments', scope).then(function (resp) {
+      if (version !== scanVersion) return;
       var segments = (resp && resp.segments) || [];
       var out = Engine.runSearch(segments, opts);
-      state.matches = out.matches;
-      state.totalSegments = out.totalSegments;
-      state.selectedMatchIndex = out.matches.length > 0 ? 0 : -1;
 
       var topSegIds = [];
       for (var i = 0; i < Math.min(out.matches.length, 500); i++) {
@@ -655,6 +701,12 @@
         : Promise.resolve({});
 
       return pagePromise.then(function (pr) {
+        if (version !== scanVersion) return;
+        resultOptions = JSON.stringify([scope, opts]);
+        if (!resultsCurrent()) return;
+        state.matches = out.matches;
+        state.totalSegments = out.totalSegments;
+        state.selectedMatchIndex = out.matches.length > 0 ? 0 : -1;
         var pages = (pr && pr.pages) || {};
         for (var k = 0; k < Math.min(state.matches.length, 500); k++) {
           var sid = state.matches[k].segmentId;
@@ -666,12 +718,14 @@
         persistStorage();
       });
     }).catch(function (err) {
+      if (version !== scanVersion) return;
       setStatus((err && err.message) || String(err), 'err');
     });
   }
 
   function executeReplace(onlySelected) {
-    if (!state.matches.length) return;
+    if (!state.matches.length || !resultsCurrent()) return;
+    var version = scanVersion;
     var isZh = i18n.getLang() === 'zh-CN';
     var repTpl = $('txtReplace').value;
 
@@ -688,7 +742,8 @@
 
       setStatus(i18n.t('statusReplacing'));
       bridge.call('doc.replaceMatches', { replacements: plan, undoLabel: '增强搜索单处替换' }).then(function (res) {
-        state.hasTempHighlights = false;
+        if (version !== scanVersion) return;
+        state.hasTempHighlights = !!(res && res.remainingHighlights);
         var replaced = (res && res.count) || 0;
         if (replaced === 0) {
           setStatus(isZh ? '该处文本已被外部修改，跳过替换，请重新搜索' : 'Match changed externally; please re-search', 'err');
@@ -718,7 +773,7 @@
     var promptMsg = isZh
       ? ('确认将全部 ' + state.matches.length + ' 处命中替换为「' + (repTpl || '(空文本/删除)') + '」？\n（支持单步 Ctrl+Z 撤销）')
       : ('Replace all ' + state.matches.length + ' match(es) with "' + repTpl + '"?');
-    if (typeof window.confirm === 'function' && !window.confirm(promptMsg)) return;
+    if (!confirmChanges(promptMsg)) return;
 
     setStatus(i18n.t('statusReplacing'));
     var allPlan = Engine.buildReplacePlan(state.matches, repTpl);
@@ -726,7 +781,14 @@
       if (p.oldText === undefined && p.matchText !== undefined) p.oldText = p.matchText;
     });
     bridge.call('doc.replaceMatches', { replacements: allPlan, undoLabel: '增强搜索全部替换' }).then(function (res) {
-      state.hasTempHighlights = false;
+      if (version !== scanVersion) return;
+      state.hasTempHighlights = !!(res && res.remainingHighlights);
+      if (res && res.skipped) {
+        resetResults();
+        setStatus(isZh ? '已替换 ' + res.count + ' 处，跳过 ' + res.skipped + ' 处，请重新搜索'
+          : 'Replaced ' + res.count + ', skipped ' + res.skipped + '. Search again.', 'err');
+        return;
+      }
       setStatus(i18n.t('statusDoneReplace', { n: (res && res.count) || 0 }), 'ok');
       return executeSearch();
     }).catch(function (err) { setStatus(err.message, 'err'); });
@@ -1008,18 +1070,18 @@
     });
 
     $('btnHighlight').onclick = function () {
-      if (!state.matches.length) return;
+      if (!state.matches.length || !resultsCurrent()) return;
       var hlColor = ($('selHlColor') && $('selHlColor').value) || 'yellow';
       bridge.call('doc.highlightMatches', { matches: state.matches, color: hlColor }).then(function (r) {
         var count = (r && r.count) || 0;
-        state.hasTempHighlights = count > 0;
+        state.hasTempHighlights = count > 0 || !!(r && r.remainingHighlights);
         setStatus(i18n.t('statusDoneHighlight', { n: count }), count === state.matches.length ? 'ok' : 'err');
       }).catch(function (e) { setStatus(e.message, 'err'); });
     };
 
     $('btnClearHighlight').onclick = function () {
-      bridge.call('doc.clearTempHighlights', {}).then(function () {
-        state.hasTempHighlights = false;
+      bridge.call('doc.clearTempHighlights', {}).then(function (r) {
+        state.hasTempHighlights = !!(r && r.remainingHighlights);
         setStatus(i18n.t('statusClearedHighlight'), 'ok');
       }).catch(function (e) { setStatus(e.message, 'err'); });
     };
@@ -1080,6 +1142,7 @@
       }
     };
     $('btnPreviewBatch').onclick = function () {
+      resetResults();
       var isZh = i18n.getLang() === 'zh-CN';
       var rules = Replacer.parseBatchRulesText($('txtBatchRules').value);
       bridge.call('doc.extractSegments', getScopeOptions(true)).then(function (resp) {
@@ -1105,6 +1168,8 @@
           (s.samples || []).forEach(function (sm) {
             var row = document.createElement('div');
             row.className = 'batch-preview-item';
+            row.setAttribute('role', 'button');
+            row.tabIndex = 0;
             var isDel = !sm.newText;
             var newHtml = isDel
               ? '<span class="pill-del">' + (isZh ? '(删除)' : '(delete)') + '</span>'
@@ -1113,7 +1178,13 @@
               '<span class="batch-loc-tag">' + escapeHtml(formatLocationForUi(sm.locationLabel)) + '</span>' +
               '<span><span class="pill-old">' + escapeHtml(sm.matchText) + '</span> → ' + newHtml + '</span>';
             row.onclick = function () {
-              bridge.call('doc.selectMatch', { segmentId: sm.segmentId, start: sm.start, length: sm.length, expectedText: sm.matchText }).catch(function () {});
+              navigateTo(sm);
+            };
+            row.onkeydown = function (event) {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                row.click();
+              }
             };
             box.appendChild(row);
           });
@@ -1129,21 +1200,25 @@
     };
     $('btnRunBatch').onclick = function () {
       var isZh = i18n.getLang() === 'zh-CN';
-      if (typeof window.confirm === 'function' && !window.confirm(isZh ? '确认按当前多条规则执行批量清洗？（合并为单步 Ctrl+Z 撤销）' : 'Run all batch cleaning rules?')) return;
+      if (!confirmChanges(isZh ? '确认按当前多条规则执行批量清洗？（合并为单步 Ctrl+Z 撤销）' : 'Run all batch cleaning rules?')) return;
+      resetResults();
       var rules = Replacer.parseBatchRulesText($('txtBatchRules').value);
       var totalReplaced = 0;
       var lines = [];
-      var chain = bridge.call('doc.beginUndoGroup', { label: '增强搜索批量清洗' }).catch(function () {});
+      var scope = getScopeOptions(true);
+      var started = false;
+      var chain = bridge.call('doc.beginUndoGroup', { label: '增强搜索批量清洗' }).then(function () { started = true; });
       rules.forEach(function (rule, idx) {
         chain = chain.then(function () {
           if (rule.enabled === false) { lines.push('#' + (idx + 1) + ' [已禁用]'); return; }
-          return bridge.call('doc.extractSegments', getScopeOptions(true)).then(function (resp) {
+          return bridge.call('doc.extractSegments', scope).then(function (resp) {
             var res = Engine.runSearch((resp && resp.segments) || [], {
               mode: rule.mode || 'regex', query: rule.query, ignoreCase: !!rule.ignoreCase, multiline: true
             });
             if (!res.matches.length) { lines.push('#' + (idx + 1) + ' 0 处'); return; }
             var plan = Engine.buildReplacePlan(res.matches, rule.replace || '');
             return bridge.call('doc.replaceMatches', { replacements: plan, undoLabel: '批量清洗 #' + (idx + 1) }).then(function (r) {
+              state.hasTempHighlights = !!(r && r.remainingHighlights);
               var c = (r && r.count) || 0;
               totalReplaced += c;
               lines.push('#' + (idx + 1) + ' [' + rule.query + '] → ' + c + ' 处');
@@ -1154,6 +1229,7 @@
       chain.then(function () {
         return bridge.call('doc.endUndoGroup', {}).catch(function () {});
       }, function (err) {
+        if (!started) throw err;
         return bridge.call('doc.endUndoGroup', {}).catch(function () {}).then(function () { throw err; });
       }).then(function () {
         $('batchSummary').textContent = lines.join('\n');
@@ -1212,8 +1288,9 @@
     function runAnnotate(action) {
       var isZh = i18n.getLang() === 'zh-CN';
       if (!state.matches.length) { setStatus(isZh ? '暂无命中项可标注' : 'No matches to annotate', 'err'); return; }
-      if (state.matches.length >= 5 && typeof window.confirm === 'function') {
-        if (!window.confirm(isZh ? ('确认为全部 ' + state.matches.length + ' 处命中执行批量标注？') : ('Annotate all ' + state.matches.length + ' match(es)?'))) return;
+      if (!resultsCurrent()) return;
+      if (state.matches.length >= 5) {
+        if (!confirmChanges(isZh ? ('确认为全部 ' + state.matches.length + ' 处命中执行批量标注？') : ('Annotate all ' + state.matches.length + ' match(es)?'))) return;
       }
       bridge.call('doc.annotateMatches', { matches: state.matches, action: action }).then(function (r) {
         var c = (r && r.count) || 0;

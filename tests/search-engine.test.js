@@ -263,6 +263,175 @@ describe('Plugin 1: Enhanced Search Engine', () => {
     assert.deepEqual(writes, [[4, 7], [4, 3]]);
   });
 
+  function syntheticWps(t, extraStoryLength = 0) {
+    function document(name) {
+      const doc = { Name: name, text: '😀甲方+甲方。\r', selected: [], writes: [], color: 3 };
+      function range(start = 0, end = doc.text.length + extraStoryLength) {
+        return {
+          get Start() { if (doc.closed) throw new Error('Document closed'); return start; },
+          End: end,
+          get StoryType() { return doc.storyType || 1; },
+          get HighlightColorIndex() { return doc.color; },
+          set HighlightColorIndex(value) { doc.color = value; },
+          get Duplicate() { return range(this.Start, this.End); },
+          get Text() {
+            if (doc.blockedStart === this.Start) throw new Error('Range unavailable');
+            return doc.text.slice(Math.max(0, this.Start - extraStoryLength), Math.max(0, this.End - extraStoryLength));
+          },
+          set Text(value) {
+            const start = this.Start - extraStoryLength;
+            doc.writes.push(start);
+            doc.text = doc.text.slice(0, start) + value + doc.text.slice(this.End - extraStoryLength);
+          },
+          SetRange(s, e) { start = s; this.End = e; },
+          Select() { doc.selected.push(this.Start); }
+        };
+      }
+      doc.Paragraphs = { Count: 1, Item: () => ({ Range: range() }) };
+      return doc;
+    }
+    const first = document('first.docx');
+    const second = document('second.docx');
+    const app = global.Application = { ActiveDocument: first, ActiveWindow: { ScrollIntoView() {} } };
+    t.after(() => { delete global.Application; });
+    require('../wps-js/wps-search-adapter.js');
+    const invoke = global.WpsSearchHost.invoke;
+    const scan = () => Engine.runSearch(invoke('doc.extractSegments', {}).segments,
+      { mode: 'regex', query: '甲方' }).matches;
+    const select = m => invoke('doc.selectMatch', { ...m, expectedText: m.matchText });
+    const replace = m => invoke('doc.replaceMatches', { replacements: Engine.buildReplacePlan([m], '乙方') });
+    return { first, second, app, scan, select, replace, invoke };
+  }
+
+  it('WPS stops a batch instead of scanning and replacing text in a newly active document', t => {
+    const { first, second, app, scan, replace, invoke } = syntheticWps(t);
+    invoke('doc.beginUndoGroup', {});
+    try {
+      assert.equal(replace(scan()[0]).count, 1);
+      app.ActiveDocument = second;
+      assert.throws(() => replace(scan()[0]), /Active document changed/);
+      assert.deepEqual(second.writes, []);
+    } finally {
+      invoke('doc.endUndoGroup', {});
+    }
+    assert.equal(replace(scan()[0]).count, 1);
+    assert.equal(first.text, second.text);
+    invoke('doc.beginUndoGroup', {});
+    app.ActiveDocument = null;
+    invoke('doc.endUndoGroup', {});
+    app.ActiveDocument = first;
+    assert.equal(scan().length, 1);
+  });
+
+  it('WPS skips a hit that becomes unreadable without changing the other occurrence', t => {
+    const { first, scan, select, replace } = syntheticWps(t);
+    const hit = scan()[1];
+    first.blockedStart = hit.start;
+    assert.deepEqual(select(hit), { ok: false });
+    assert.deepEqual(replace(hit), { count: 0, skipped: 1 });
+    assert.deepEqual(first.writes, []);
+  });
+
+  it('WPS chooses the current header or footer for all six story types', t => {
+    const { first, app, scan, select } = syntheticWps(t);
+    const view = app.ActiveWindow.ActivePane = { View: {} };
+    for (const [story, seek] of [[6, 9], [7, 9], [8, 10], [9, 10], [10, 9], [11, 10]]) {
+      first.storyType = story;
+      assert.equal(select(scan()[0]).ok, true);
+      assert.equal(view.View.SeekView, seek, 'story ' + story);
+    }
+  });
+
+  it('WPS restores temporary highlights only in their active document, even after another scan', t => {
+    const { first, second, app, scan, invoke } = syntheticWps(t);
+    const highlight = () => invoke('doc.highlightMatches', { matches: [scan()[0]], color: 'yellow' });
+    assert.equal(highlight().count, 1);
+    app.ActiveDocument = second;
+    assert.deepEqual(invoke('doc.clearTempHighlights', {}), { count: 0, remainingHighlights: 1 });
+    assert.equal(highlight().count, 1);
+    assert.equal(first.color, 7);
+    assert.deepEqual(invoke('doc.clearTempHighlights', {}), { count: 1, remainingHighlights: 1 });
+    assert.equal(second.color, 3);
+    app.ActiveDocument = first;
+    assert.deepEqual(invoke('doc.clearTempHighlights', {}), { count: 1, remainingHighlights: 0 });
+    assert.equal(first.color, 3);
+    assert.equal(highlight().count, 1);
+    first.closed = true;
+    app.ActiveDocument = second;
+    scan();
+    first.closed = false;
+    app.ActiveDocument = first;
+    assert.equal(invoke('doc.clearTempHighlights', {}).count, 0);
+    assert.equal(first.color, 7);
+  });
+
+  it('WPS replacement restores only its document and preserves Esc for the other document', t => {
+    const { first, second, app, scan, invoke, replace } = syntheticWps(t);
+    const highlight = () => invoke('doc.highlightMatches', { matches: [scan()[0]], color: 'yellow' });
+    assert.equal(highlight().remainingHighlights, 1);
+    app.ActiveDocument = second;
+    assert.equal(highlight().remainingHighlights, 2);
+    assert.deepEqual(replace(scan()[0]), { count: 1, skipped: 0, remainingHighlights: 1 });
+    assert.equal(first.color, 7);
+    assert.equal(second.color, 3);
+    app.ActiveDocument = first;
+    assert.deepEqual(invoke('doc.clearTempHighlights', {}), { count: 1, remainingHighlights: 0 });
+    assert.equal(first.color, 3);
+  });
+
+  it('WPS rejects a different document with the same name and no usable DocID', t => {
+    const { first, second, app, scan, select, invoke } = syntheticWps(t);
+    first.DocID = second.DocID = 0;
+    second.Name = first.Name;
+    const hit = scan()[0];
+    invoke('doc.beginUndoGroup', {});
+    try {
+      app.ActiveDocument = second;
+      assert.throws(() => scan(), /Active document changed/);
+    } finally {
+      invoke('doc.endUndoGroup', {});
+    }
+    assert.throws(() => select(hit), /Active document changed/);
+  });
+
+  it('WPS resolves a valid duplicate by its visible prefix when hidden codes shift both hits', t => {
+    const { first, scan, select, replace } = syntheticWps(t, 3);
+    const hit = scan()[1];
+    assert.deepEqual(select(hit), { ok: true });
+    assert.deepEqual(first.selected, [8]);
+    assert.deepEqual(replace(hit), { count: 1, skipped: 0 });
+    assert.equal(first.text, '😀甲方+乙方。\r');
+  });
+
+  it('WPS cannot reuse a previous scan after switching documents and previewing a batch', t => {
+    const { first, second, app, scan, select, replace } = syntheticWps(t);
+    const old = scan()[1];
+    app.ActiveDocument = second;
+    assert.throws(() => replace(old), /Active document changed/);
+    const current = scan()[1];
+    assert.deepEqual(select(old), { ok: false });
+    assert.deepEqual(replace(old), { count: 0, skipped: 1 });
+    assert.deepEqual(second.selected, []);
+    assert.deepEqual(second.writes, []);
+    assert.deepEqual(select(current), { ok: true });
+    assert.deepEqual(replace(current), { count: 1, skipped: 0 });
+    assert.deepEqual(second.selected, [5]);
+    assert.equal(second.text, '😀甲方+乙方。\r');
+    assert.equal(first.text, '😀甲方+甲方。\r');
+  });
+
+  it('WPS does not redirect stale matches to identical text near hidden field codes', t => {
+    const { first, scan, select, replace } = syntheticWps(t, 4);
+    const [valid, stale] = scan();
+    first.text = '😀甲方+丙方。\r';
+    assert.deepEqual(select(stale), { ok: false });
+    assert.deepEqual(replace(stale), { count: 0, skipped: 1 });
+    assert.deepEqual(first.selected, []);
+    assert.deepEqual(first.writes, []);
+    assert.deepEqual(replace(valid), { count: 1, skipped: 0 });
+    assert.equal(first.text, '😀乙方+丙方。\r');
+  });
+
   it('exports deduplicated TXT and CSV cleanly (with formula-injection guard)', () => {
     const res = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\d+' });
     const csv = Engine.exportMatches(res.matches, 'csv', { dedupe: true });

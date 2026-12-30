@@ -15,6 +15,12 @@ const assert = require('node:assert/strict');
       await page.waitForSelector('[aria-selected=true]');
       for (const lang of ['zh-CN','en-US']) {
         assert.equal(await page.locator('html').getAttribute('lang'),lang);
+        assert.equal(await page.evaluate(() => {
+          const chip = document.querySelector('#regexCatChips [aria-pressed="true"]');
+          const mode = document.querySelector('.mode-pill.active');
+          return getComputedStyle(chip).color === getComputedStyle(mode).color &&
+            getComputedStyle(chip).backgroundColor === getComputedStyle(mode).backgroundColor;
+        }), true, 'Selected syntax category uses the themed foreground and background');
         for (const [key,name] of [['End','regexref'],['Home','search'],['ArrowLeft','regexref'],['ArrowRight','search'],['ArrowRight','batch'],['ArrowRight','extract'],['Home','search']]) {
           await page.locator('[aria-selected=true]').press(key);
           assert.equal(await page.locator('[role=tab]:focus').getAttribute('data-tab'),name);
@@ -43,6 +49,17 @@ const assert = require('node:assert/strict');
         await page.keyboard.press('Control+h');
         assert.equal(await page.evaluate(()=>document.activeElement.id),'txtReplace');
         if(process.env.SEARCH_SCREENSHOTS) await page.screenshot({path:path.join(process.env.SEARCH_SCREENSHOTS,`search-${width}-${lang}.png`)});
+        await page.fill('#txtQuery','changed-query');
+        await page.locator('#txtReplace').press('Enter');
+        assert.equal(await matches.count(),0);
+        assert.equal(await page.locator('#btnReplaceAll').isDisabled(),true);
+        await page.fill('#txtQuery','[合约同]');
+        await page.click('#btnSearch');
+        await page.waitForSelector('.result-item.selected');
+        await page.fill('#txtQuery','[');
+        await page.click('#btnSearch');
+        assert.equal(await matches.count(),0);
+        assert.equal(await page.locator('#btnReplaceOne').isDisabled(),true);
         if(lang==='zh-CN') await page.click('#btnLangToggle');
       }
       assert.deepEqual(errors,[]);

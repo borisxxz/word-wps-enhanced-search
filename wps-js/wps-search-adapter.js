@@ -2,9 +2,12 @@
   'use strict';
 
   var segmentMap = Object.create(null);
+  var scanId = 0;
   var tempHighlights = [];
-  var scannedDocKey = '';
+  var scannedDocKey = null;
   var explicitUndoDepth = 0;
+  var batchDocKey = null;
+  var batchUndo = null;
 
   function getApp() {
     if (root.wps && typeof root.wps.WpsApplication === 'function') return root.wps.WpsApplication();
@@ -28,15 +31,35 @@
     }
     var docId = '';
     try { if (doc.DocID !== undefined && doc.DocID !== null) docId = String(doc.DocID); } catch (e) { }
-    return full + '|' + docId;
+    // A document closed and reopened under the same name has different live ranges.
+    return { name: full, identity: docId && docId !== '0' ? docId : doc };
+  }
+
+  function sameDocKey(key, current) {
+    return key.name === current.name && key.identity === current.identity;
   }
 
   function ensureSameDoc(doc) {
-    if (!scannedDocKey) return;
-    var cur = getDocKey(doc);
-    if (cur !== scannedDocKey) {
+    if (scannedDocKey && !sameDocKey(scannedDocKey, getDocKey(doc))) {
       throw new Error('当前活动文档已切换，请重新执行搜索后再修改文档 / Active document changed; please re-run search first.');
     }
+  }
+
+  function discardClosedHighlights() {
+    // A closed document invalidates its live ranges. Never restore a dead handle.
+    tempHighlights = tempHighlights.filter(function (snap) {
+      try { return snap.range.Start != null; } catch (e) { return false; }
+    });
+  }
+
+  function restoreHighlights(docKey) {
+    var cleared = 0;
+    tempHighlights = tempHighlights.filter(function (snap) {
+      if (!sameDocKey(snap.docKey, docKey)) return true;
+      try { snap.range.HighlightColorIndex = snap.orig; cleared++; } catch (e) { }
+      return false;
+    });
+    return cleared;
   }
 
   function checkWritable(app, doc) {
@@ -227,6 +250,8 @@
     try { raw = String(rng.Text || ''); } catch (e) { return; }
     var text = cleanText(raw);
     if (!text) return;
+    // A batch preview or a failed search can replace the range map while old results remain visible.
+    id += '@' + scanId;
     segmentMap[id] = rng.Duplicate;
     list.push({
       id: id,
@@ -265,59 +290,43 @@
   function resolveSubRange(segId, start, length, expectedOldText) {
     var base = segmentMap[segId];
     if (!base) return null;
-    if (length <= 0) return null;
-
-    var baseText = '';
-    try { baseText = cleanText(base.Text); } catch (e) { return null; }
+    var rawBase;
+    try { rawBase = String(base.Text || ''); } catch (e) { return null; }
+    var baseText = cleanText(rawBase);
     var bs = Number(base.Start);
     var be = Number(base.End);
     var cleanLen = baseText.length;
+    if (start < 0 || length <= 0 || start % 1 !== 0 || length % 1 !== 0 || start + length > cleanLen) return null;
+    var verify = typeof expectedOldText === 'string' && expectedOldText.length > 0;
+    // Check the requested visible offset before compensating for hidden story characters.
+    if (verify && baseText.slice(start, start + length) !== expectedOldText) return null;
 
-    // Fast path when story coordinates match visible text length (no hidden field codes)
-    var storyCleanEnd = be;
-    var rawBase = '';
-    try { rawBase = String(base.Text || ''); } catch (e) { }
-    var trimTrail = rawBase.length - cleanLen;
-    if (trimTrail > 0) storyCleanEnd = Math.max(bs, be - trimTrail);
-
-    var s = bs + Math.max(0, Math.min(start, cleanLen));
-    var e = bs + Math.max(0, Math.min(start + length, cleanLen));
-    if (e > storyCleanEnd) e = storyCleanEnd;
-    if (e <= s) return null;
-
+    var storyCleanEnd = be - (rawBase.length - cleanLen);
+    var s = bs + start;
     var sub = base.Duplicate;
-    sub.SetRange(s, e);
-
-    // Verify against live text (protects hyperlinks/fields & drifted edits)
-    if (typeof expectedOldText === 'string' && expectedOldText.length > 0) {
-      var actual = '';
-      try { actual = String(sub.Text || ''); } catch (err) { actual = ''; }
-      if (actual !== expectedOldText) {
-        // Attempt local story-coordinate drift search inside base (e.g., field codes shifted start)
-        var storyLen = Math.max(0, storyCleanEnd - bs);
-        if (storyLen !== cleanLen && storyLen <= 20000) {
-          var found = false;
-          var targetDelta = Math.max(0, storyLen - cleanLen);
-          var lo = Math.max(bs, s - 8);
-          var hi = Math.min(storyCleanEnd - length, s + targetDelta + 16);
-          for (var probe = lo; probe <= hi; probe++) {
-            try {
-              sub.SetRange(probe, Math.min(storyCleanEnd, probe + length));
-              if (String(sub.Text || '') === expectedOldText) {
-                found = true;
-                break;
-              }
-            } catch (err2) { }
-          }
-          if (!found) return null;
-        } else {
-          // Live paragraph text has changed since scan
-          return null;
-        }
-      }
+    var delta = storyCleanEnd - bs - cleanLen;
+    if (delta === 0 || !verify) {
+      if (s + length > storyCleanEnd) return null;
+      try {
+        sub.SetRange(s, s + length);
+        return !verify || sub.Text === expectedOldText ? sub : null;
+      } catch (err) { return null; }
     }
 
-    return sub;
+    // A duplicate word can match at a different story offset. Require its visible prefix too.
+    if (storyCleanEnd - bs > 20000) return null;
+    var prefix = base.Duplicate;
+    var before = baseText.slice(0, start);
+    var hi = Math.min(storyCleanEnd - length, s + Math.max(0, delta) + 16);
+    for (var probe = Math.max(bs, s - 8); probe <= hi; probe++) {
+      try {
+        sub.SetRange(probe, probe + length);
+        if (sub.Text !== expectedOldText) continue;
+        prefix.SetRange(bs, probe);
+        if (String(prefix.Text || '') === before) return sub;
+      } catch (err) { }
+    }
+    return null;
   }
 
   function triggerBrowserDownload(filename, content) {
@@ -367,9 +376,22 @@
       return { ok: ok, filename: fn, path: fn };
     }
 
+    // A user may close the document before the last rule. Always release the batch guard.
+    if (method === 'doc.endUndoGroup') {
+      if (explicitUndoDepth > 0 && --explicitUndoDepth === 0) {
+        batchDocKey = null;
+        try { if (batchUndo) batchUndo.EndCustomRecord(); } catch (e) { }
+        batchUndo = null;
+      }
+      return { ok: true };
+    }
+
     var ctx = getActiveDoc();
     var app = ctx.app;
     var doc = ctx.doc;
+    if (batchDocKey && !sameDocKey(batchDocKey, getDocKey(doc))) {
+      throw new Error('当前活动文档已切换，已停止批量操作 / Active document changed; batch stopped.');
+    }
 
     if (method === 'doc.checkWritable') {
       return checkWritable(app, doc);
@@ -377,24 +399,16 @@
 
     if (method === 'doc.beginUndoGroup') {
       var label = String(params.label || params.name || '增强搜索批量操作');
-      try {
-        if (explicitUndoDepth === 0 && app.UndoRecord && typeof app.UndoRecord.StartCustomRecord === 'function') {
-          app.UndoRecord.StartCustomRecord(label);
-        }
-        explicitUndoDepth++;
-      } catch (e) { }
-      return { ok: true };
-    }
-
-    if (method === 'doc.endUndoGroup') {
-      try {
-        if (explicitUndoDepth > 0) {
-          explicitUndoDepth--;
-          if (explicitUndoDepth === 0 && app.UndoRecord && typeof app.UndoRecord.EndCustomRecord === 'function') {
-            app.UndoRecord.EndCustomRecord();
+      if (explicitUndoDepth++ === 0) {
+        batchDocKey = getDocKey(doc);
+        try {
+          var undo = app.UndoRecord;
+          if (undo && typeof undo.StartCustomRecord === 'function') {
+            undo.StartCustomRecord(label);
+            batchUndo = undo;
           }
-        }
-      } catch (e) { }
+        } catch (e) { }
+      }
       return { ok: true };
     }
 
@@ -411,6 +425,8 @@
     }
 
     if (method === 'doc.extractSegments') {
+      discardClosedHighlights();
+      scanId++;
       segmentMap = Object.create(null);
       scannedDocKey = getDocKey(doc);
       var list = [];
@@ -544,7 +560,7 @@
         if (st >= 6 && st <= 11) {
           // Header/Footer stories require SeekView in Print Layout
           try {
-            app.ActiveWindow.ActivePane.View.SeekView = (st === 6 || st === 8 || st === 10) ? 9 : 10;
+            app.ActiveWindow.ActivePane.View.SeekView = (st === 6 || st === 7 || st === 10) ? 9 : 10;
           } catch (eSeek) { }
         } else {
           try {
@@ -563,7 +579,8 @@
       ensureSameDoc(doc);
       ensureWritableDoc(app, doc);
       return withDocBatch(app, doc, '增强搜索高亮命中', function () {
-        invoke('doc.clearTempHighlights', {});
+        discardClosedHighlights();
+        restoreHighlights(scannedDocKey);
         var hlIdx = nameToHlIndex(params.color);
         var cnt = 0;
         (params.matches || []).forEach(function (m) {
@@ -576,23 +593,23 @@
           orig = Number(orig);
           try {
             sub.HighlightColorIndex = hlIdx;
-            tempHighlights.push({ range: sub, orig: orig });
+            tempHighlights.push({ range: sub, orig: orig, docKey: scannedDocKey });
             cnt++;
           } catch (e) { }
         });
-        return { count: cnt };
+        return { count: cnt, remainingHighlights: tempHighlights.length };
       });
     }
 
     if (method === 'doc.clearTempHighlights') {
-      if (!tempHighlights.length) return { count: 0 };
+      discardClosedHighlights();
+      var docKey = getDocKey(doc);
+      if (!tempHighlights.some(function (snap) { return sameDocKey(snap.docKey, docKey); })) {
+        return { count: 0, remainingHighlights: tempHighlights.length };
+      }
+      ensureWritableDoc(app, doc);
       return withDocBatch(app, doc, '清除临时搜索高亮', function () {
-        var cleared = 0;
-        tempHighlights.forEach(function (snap) {
-          try { snap.range.HighlightColorIndex = snap.orig; cleared++; } catch (e) { }
-        });
-        tempHighlights = [];
-        return { count: cleared };
+        return { count: restoreHighlights(docKey), remainingHighlights: tempHighlights.length };
       });
     }
 
@@ -601,6 +618,10 @@
       ensureWritableDoc(app, doc);
       return withDocBatch(app, doc, '增强搜索替换', function () {
         var reps = params.replacements || [];
+        if (reps.length && tempHighlights.length) {
+          discardClosedHighlights();
+          restoreHighlights(scannedDocKey);
+        }
         var rCnt = 0;
         var skipped = 0;
         for (var ri = 0; ri < reps.length; ri++) {
@@ -610,7 +631,9 @@
           subR.Text = String(rep.newText === undefined || rep.newText === null ? '' : rep.newText);
           rCnt++;
         }
-        return { count: rCnt, skipped: skipped };
+        var result = { count: rCnt, skipped: skipped };
+        if (tempHighlights.length) result.remainingHighlights = tempHighlights.length;
+        return result;
       });
     }
 

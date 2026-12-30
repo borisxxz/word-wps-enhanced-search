@@ -101,11 +101,11 @@ namespace EnhancedSearchAddIn
         private int _lineH;
         private bool _isZh = true;
         private bool _bindingUi;
-        private bool _hasTempHighlights;
         private int _currentPage;
         private int _historyCursor = -1;
 
         private readonly List<Dictionary<string, object>> _matches = new List<Dictionary<string, object>>();
+        private string _resultOptions;
         private readonly List<Dictionary<string, object>> _savedPatterns = new List<Dictionary<string, object>>();
         private List<Dictionary<string, object>> _batchProfiles = new List<Dictionary<string, object>>();
         private readonly List<string> _searchHistory = new List<string>();
@@ -2206,7 +2206,7 @@ namespace EnhancedSearchAddIn
                     { "length", item["length"] },
                     { "expectedText", item["matchText"] }
                 };
-                _adapter.HandleRpc("doc.selectMatch", req);
+                SelectRange(req);
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }
@@ -2661,7 +2661,7 @@ namespace EnhancedSearchAddIn
             if (keyData == (Keys.Shift | Keys.F3)) { StepMatch(-1); return true; }
             if (keyData == Keys.Escape)
             {
-                if (_currentPage == 0 && !IsAnyComboDroppedDown(this) && _hasTempHighlights)
+                if (_currentPage == 0 && !IsAnyComboDroppedDown(this) && _adapter != null && _adapter.HasTempHighlights)
                 {
                     ClearHighlights();
                     return true;
@@ -2748,9 +2748,42 @@ namespace EnhancedSearchAddIn
             }
         }
 
+        private Dictionary<string, object> BuildSearchOptions()
+        {
+            var opts = new Dictionary<string, object>
+            {
+                { "mode", CurrentModeKey() },
+                { "query", _txtQuery.Text },
+                { "ignoreCase", _chkIgnoreCase.Checked },
+                { "multiline", _chkMultiline.Checked },
+                { "ignoreFullHalf", _chkFullHalf.Checked },
+                { "ignorePuncSpace", _chkPuncSpace.Checked },
+                { "scTcEquiv", _chkScTc.Checked },
+                { "fuzzyDistance", _cboFuzzyDist.SelectedIndex }
+            };
+            var filter = BuildFormatFilter();
+            if (filter != null) opts["formatFilter"] = filter;
+            return opts;
+        }
+
+        private bool ResultsCurrent()
+        {
+            if (_resultOptions == _json.Serialize(new[] { BuildScopeParams(), BuildSearchOptions() })) return true;
+            SetStatus(_isZh ? "搜索条件或扫描结果已改变，请重新搜索" : "Results are out of date. Search again.", true);
+            return false;
+        }
+
+        private void SelectRange(Dictionary<string, object> request)
+        {
+            var result = _adapter.HandleRpc("doc.selectMatch", request) as Dictionary<string, object>;
+            if (result == null || !Convert.ToBoolean(result["ok"]))
+                SetStatus(_isZh ? "无法定位此结果，请重新搜索或预演" : "Cannot locate this result. Search or preview again.", true);
+        }
+
         public void RunSearch()
         {
             if (_adapter == null) { SetStatus(_isZh ? "未连接到文档宿主" : "Host not connected", true); return; }
+            _resultOptions = null;
             try
             {
                 string modeKey = CurrentModeKey();
@@ -2767,21 +2800,10 @@ namespace EnhancedSearchAddIn
                 }
 
                 RecordSearchHistory(_txtQuery.Text);
-                var ext = _adapter.HandleRpc("doc.extractSegments", BuildScopeParams()) as Dictionary<string, object>;
+                var scope = BuildScopeParams();
+                var opts = BuildSearchOptions();
+                var ext = _adapter.HandleRpc("doc.extractSegments", scope) as Dictionary<string, object>;
                 var segs = ext["segments"];
-                var opts = new Dictionary<string, object>
-                {
-                    { "mode", modeKey },
-                    { "query", _txtQuery.Text },
-                    { "ignoreCase", _chkIgnoreCase.Checked },
-                    { "multiline", _chkMultiline.Checked },
-                    { "ignoreFullHalf", _chkFullHalf.Checked },
-                    { "ignorePuncSpace", _chkPuncSpace.Checked },
-                    { "scTcEquiv", _chkScTc.Checked },
-                    { "fuzzyDistance", _cboFuzzyDist.SelectedIndex }
-                };
-                var ff = BuildFormatFilter();
-                if (ff != null) opts["formatFilter"] = ff;
 
                 var rustSw = Stopwatch.StartNew();
                 var res = RustCoreBridge.Invoke("search", new Dictionary<string, object> { { "segments", segs }, { "options", opts } }) as Dictionary<string, object>;
@@ -2817,6 +2839,7 @@ namespace EnhancedSearchAddIn
                     catch { }
                 }
 
+                _resultOptions = _json.Serialize(new[] { scope, opts });
                 RebuildResultsList(pageMap);
                 if (_lvResults.Items.Count == 0)
                 {
@@ -2897,26 +2920,25 @@ namespace EnhancedSearchAddIn
 
         private void JumpToMatch(int idx)
         {
-            if (_adapter == null || idx < 0 || idx >= _matches.Count) return;
+            if (_adapter == null || idx < 0 || idx >= _matches.Count || !ResultsCurrent()) return;
             try
             {
                 var m = _matches[idx];
                 var req = new Dictionary<string, object>(m);
                 if (m.ContainsKey("matchText")) req["expectedText"] = m["matchText"];
-                _adapter.HandleRpc("doc.selectMatch", req);
+                SelectRange(req);
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }
 
         private void HighlightAllMatches()
         {
-            if (_adapter == null || _matches.Count == 0) return;
+            if (_adapter == null || _matches.Count == 0 || !ResultsCurrent()) return;
             try
             {
                 string colKey = SelectedHlColorKey(_cboHlColor);
                 var r = _adapter.HandleRpc("doc.highlightMatches", new Dictionary<string, object> { { "matches", _matches }, { "color", colKey } }) as Dictionary<string, object>;
                 int c = r != null && r.ContainsKey("count") ? Convert.ToInt32(r["count"]) : 0;
-                _hasTempHighlights = c > 0;
                 string colName = (_cboHlColor != null && _cboHlColor.SelectedItem != null) ? _cboHlColor.SelectedItem.ToString() : colKey;
                 SetStatus(_isZh
                     ? string.Format("已用「{0}」临时高亮 {1} 处（按 Esc 无损清除）", colName, c)
@@ -2931,7 +2953,6 @@ namespace EnhancedSearchAddIn
             try
             {
                 _adapter.HandleRpc("doc.clearTempHighlights", null);
-                _hasTempHighlights = false;
                 SetStatus(_isZh ? "已恢复原始高亮" : "Restored original highlights");
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
@@ -2939,7 +2960,7 @@ namespace EnhancedSearchAddIn
 
         private void ReplaceMatches(bool onlySelected)
         {
-            if (_adapter == null || _matches.Count == 0) return;
+            if (_adapter == null || _matches.Count == 0 || !ResultsCurrent()) return;
             try
             {
                 if (onlySelected)
@@ -2969,7 +2990,6 @@ namespace EnhancedSearchAddIn
                         { "replacements", planObj },
                         { "undoLabel", _isZh ? "增强搜索单处替换" : "Enhanced Search Replace" }
                     }) as Dictionary<string, object>;
-                    _hasTempHighlights = false;
 
                     int replaced = r != null && r.ContainsKey("count") ? Convert.ToInt32(r["count"]) : 0;
                     int skipped = r != null && r.ContainsKey("skipped") ? Convert.ToInt32(r["skipped"]) : 0;
@@ -3036,13 +3056,12 @@ namespace EnhancedSearchAddIn
                     { "replacements", plan },
                     { "undoLabel", _isZh ? "增强搜索全部替换" : "Enhanced Search Replace All" }
                 }) as Dictionary<string, object>;
-                _hasTempHighlights = false;
                 int cAll = resAll != null && resAll.ContainsKey("count") ? Convert.ToInt32(resAll["count"]) : 0;
                 int sAll = resAll != null && resAll.ContainsKey("skipped") ? Convert.ToInt32(resAll["skipped"]) : 0;
+                RunSearch();
                 SetStatus(_isZh
                     ? string.Format("已完成 {0} 处替换{1}", cAll, sAll > 0 ? ("（跳过已变动 " + sAll + " 处）") : "")
                     : string.Format("Replaced {0} match(es){1}", cAll, sAll > 0 ? (" (" + sAll + " skipped)") : ""));
-                RunSearch();
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }
@@ -3053,6 +3072,7 @@ namespace EnhancedSearchAddIn
             try
             {
                 var rules = RustCoreBridge.Invoke("parse_batch_rules", new Dictionary<string, object> { { "text", _txtBatchRules.Text } });
+                _resultOptions = null;
                 var segs = (_adapter.HandleRpc("doc.extractSegments", BuildScopeParams(true)) as Dictionary<string, object>)["segments"];
                 var rows = RustCoreBridge.Invoke("preview_batch_rules", new Dictionary<string, object> { { "segments", segs }, { "rules", rules } }) as IEnumerable;
                 var sumParts = new List<string>();
@@ -3142,13 +3162,13 @@ namespace EnhancedSearchAddIn
                 int total = 0;
                 var runParts = new List<string>();
 
+                var scope = BuildScopeParams(true);
+                _adapter.HandleRpc("doc.beginUndoGroup", new Dictionary<string, object> { { "label", _isZh ? "增强搜索批量清洗" : "Batch Clean" } });
                 _batchPreviewItems.Clear();
                 _lvBatchPreview.BeginUpdate();
-                _lvBatchPreview.Items.Clear();
-
-                _adapter.HandleRpc("doc.beginUndoGroup", new Dictionary<string, object> { { "label", _isZh ? "增强搜索批量清洗" : "Batch Clean" } });
                 try
                 {
+                    _lvBatchPreview.Items.Clear();
                     if (rules != null)
                     {
                         int idx = 0;
@@ -3164,7 +3184,8 @@ namespace EnhancedSearchAddIn
                             }
                             string rMode = rule.ContainsKey("mode") && rule["mode"] != null ? Convert.ToString(rule["mode"]) : "regex";
                             bool rIgnore = rule.ContainsKey("ignoreCase") && Convert.ToBoolean(rule["ignoreCase"]);
-                            var segs = (_adapter.HandleRpc("doc.extractSegments", BuildScopeParams(true)) as Dictionary<string, object>)["segments"];
+                            _resultOptions = null;
+                            var segs = (_adapter.HandleRpc("doc.extractSegments", scope) as Dictionary<string, object>)["segments"];
                             var res = RustCoreBridge.Invoke("search", new Dictionary<string, object>
                             {
                                 { "segments", segs },
@@ -3275,6 +3296,7 @@ namespace EnhancedSearchAddIn
                 SetStatus(_isZh ? "暂无命中结果可标注，请先搜索" : "Run a search first", true);
                 return;
             }
+            if (!ResultsCurrent()) return;
             string actNameZh = type == "bold" ? "批量加粗" : (type == "comment" ? "批量加批注" : (type == "highlight" ? "永久高亮" : "字体标色"));
             if (_matches.Count >= 5)
             {

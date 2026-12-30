@@ -15,17 +15,21 @@ namespace EnhancedSearchAddIn
         private readonly dynamic _app;
         private readonly Dictionary<string, dynamic> _segmentRanges = new Dictionary<string, dynamic>();
         private readonly List<HighlightSnapshot> _tempHighlights = new List<HighlightSnapshot>();
+        internal bool HasTempHighlights { get { return _tempHighlights.Count > 0; } }
         private readonly JavaScriptSerializer _json = new JavaScriptSerializer { MaxJsonLength = 64 * 1024 * 1024 };
         private static readonly object StorageIoLock = new object();
         private const string StorageMutexName = @"Local\WordEnhancedSearch.Storage.v1";
 
-        private string _scannedDocKey = "";
+        private Tuple<string, object> _scannedDocKey;
+        private long _scanId;
         private bool _externalUndoActive;
+        private Tuple<string, object> _batchDocKey;
 
         private class HighlightSnapshot
         {
             public dynamic Range;
             public int OriginalHighlight;
+            public Tuple<string, object> DocumentKey;
         }
 
         public WordSearchAdapter(object application)
@@ -111,7 +115,7 @@ namespace EnhancedSearchAddIn
             }
         }
 
-        private static string GetDocKey(dynamic doc)
+        private static Tuple<string, object> GetDocKey(dynamic doc)
         {
             string namePart = "";
             try { namePart = Convert.ToString(doc.FullName) ?? ""; } catch { }
@@ -130,7 +134,8 @@ namespace EnhancedSearchAddIn
                 }
             }
             catch { }
-            return ptrPart + "|" + namePart;
+            // Retain the object itself when there is no reliable COM identity.
+            return Tuple.Create(namePart, ptrPart.Length > 0 ? (object)ptrPart : (object)doc);
         }
 
         private static void EnsureWritableDocument(dynamic doc)
@@ -164,7 +169,7 @@ namespace EnhancedSearchAddIn
 
         private void EnsureSameScannedDoc(dynamic doc)
         {
-            if (!string.IsNullOrEmpty(_scannedDocKey) && GetDocKey(doc) != _scannedDocKey)
+            if (_scannedDocKey != null && !_scannedDocKey.Equals(GetDocKey(doc)))
                 throw new InvalidOperationException("当前活动文档已切换，已阻止写入以避免误改其他文档，请重新搜索。 / Active document changed; please search again.");
         }
 
@@ -275,7 +280,7 @@ namespace EnhancedSearchAddIn
             _segmentRanges.Clear();
             foreach (var item in _tempHighlights) ReleaseCom((object)item.Range);
             _tempHighlights.Clear();
-            _scannedDocKey = "";
+            _scannedDocKey = null;
         }
 
         private static Dictionary<string, object> ReadRunMeta(dynamic rng, int start, int end)
@@ -417,6 +422,8 @@ namespace EnhancedSearchAddIn
             string text = CleanParagraphText(raw);
             if (string.IsNullOrEmpty(text)) return;
 
+            // Another search or batch preview must never rebind an earlier result to this range.
+            id += "@" + _scanId;
             _segmentRanges[id] = rng.Duplicate;
 
             var seg = new Dictionary<string, object>
@@ -493,9 +500,14 @@ namespace EnhancedSearchAddIn
         private object ExtractSegments(Dictionary<string, object> p)
         {
             dynamic doc = GetActiveDocument();
+            var docKey = GetDocKey(doc);
+            if (_batchDocKey != null && !_batchDocKey.Equals(docKey))
+                throw new InvalidOperationException("当前活动文档已切换，已停止批量操作 / Active document changed; batch stopped.");
+            DiscardClosedHighlights();
+            _scanId++;
             foreach (var kv in _segmentRanges) ReleaseCom((object)kv.Value);
             _segmentRanges.Clear();
-            _scannedDocKey = GetDocKey(doc);
+            _scannedDocKey = docKey;
             var list = new List<Dictionary<string, object>>();
 
             bool selectionOnly = GetBool(p, "selectionOnly", false);
@@ -735,6 +747,7 @@ namespace EnhancedSearchAddIn
         /// Lazy page resolution ONLY for matched segmentIds (avoids forcing Word repagination on all 2,000+ paragraphs!).
         private object ResolveMatchPages(Dictionary<string, object> p)
         {
+            EnsureSameScannedDoc(GetActiveDocument());
             var ids = p != null && p.ContainsKey("segmentIds") ? p["segmentIds"] as IEnumerable : null;
             var map = new Dictionary<string, object>();
             if (ids == null) return new Dictionary<string, object> { { "pages", map } };
@@ -764,9 +777,12 @@ namespace EnhancedSearchAddIn
             string raw = Convert.ToString(baseRng.Text) ?? "";
             string clean = CleanParagraphText(raw);
             int cleanLen = clean.Length;
-            if (length <= 0 || start < 0 || start >= cleanLen) return null;
+            if (length <= 0 || start < 0 || length > cleanLen - start) return null;
+            // Never relocate a stale hit to another occurrence of the same text.
+            if (!string.IsNullOrEmpty(expectedText) && (expectedText.Length != length ||
+                string.CompareOrdinal(clean, start, expectedText, 0, length) != 0)) return null;
 
-            int endVis = Math.Min(cleanLen, start + length);
+            int endVis = start + length;
             int storySpan = baseEnd - baseStart;
             int trailing = raw.EndsWith("\x07") ? 2 : (raw.EndsWith("\r") ? 1 : 0);
 
@@ -787,7 +803,7 @@ namespace EnhancedSearchAddIn
                 }
             }
 
-            // Exact slow path for paragraphs with hyperlinks/fields/hidden text or slight edits:
+            // Exact slow path for paragraphs with hyperlinks/fields/hidden text:
             // Walk visible character ranges to map [start, endVis) -> exact story [storyStart, storyEnd)
             try
             {
@@ -827,33 +843,12 @@ namespace EnhancedSearchAddIn
             }
             catch { }
 
-            // Final fallback: if expectedText was provided, verify via Range.Find within this paragraph only
-            if (!string.IsNullOrEmpty(expectedText))
-            {
-                try
-                {
-                    dynamic probe = baseRng.Duplicate;
-                    probe.Find.ClearFormatting();
-                    probe.Find.Text = expectedText;
-                    probe.Find.MatchCase = true;
-                    probe.Find.Forward = true;
-                    probe.Find.Wrap = 0; // wdFindStop
-                    if (Convert.ToBoolean(probe.Find.Execute()))
-                    {
-                        int ps = Convert.ToInt32(probe.Start);
-                        int pe = Convert.ToInt32(probe.End);
-                        if (ps >= baseStart && pe <= baseEnd && string.Equals(Convert.ToString(probe.Text) ?? "", expectedText, StringComparison.Ordinal))
-                            return probe;
-                    }
-                    ReleaseCom((object)probe);
-                }
-                catch { }
-            }
             return null;
         }
 
         private object SelectMatch(Dictionary<string, object> p)
         {
+            EnsureSameScannedDoc(GetActiveDocument());
             string segId = GetStr(p, "segmentId");
             int start = GetInt(p, "start");
             int length = GetInt(p, "length");
@@ -927,11 +922,19 @@ namespace EnhancedSearchAddIn
                     string expected = GetStr(item, "matchText", "");
                     dynamic sub = ResolveSubRange(GetStr(item, "segmentId"), GetInt(item, "start"), GetInt(item, "length"), string.IsNullOrEmpty(expected) ? null : expected);
                     if (sub == null) continue;
-                    int origHl = 0;
-                    try { origHl = Convert.ToInt32(sub.HighlightColorIndex); } catch { }
-                    if (origHl == 9999999) origHl = 0;
-                    _tempHighlights.Add(new HighlightSnapshot { Range = sub, OriginalHighlight = origHl });
-                    try { sub.HighlightColorIndex = hlIndex; count++; } catch { }
+                    try
+                    {
+                        object original = sub.HighlightColorIndex;
+                        if (original == null || Convert.ToInt32(original) == 9999999) continue;
+                        sub.HighlightColorIndex = hlIndex;
+                        _tempHighlights.Add(new HighlightSnapshot {
+                            Range = sub, OriginalHighlight = Convert.ToInt32(original), DocumentKey = _scannedDocKey
+                        });
+                        sub = null; // The snapshot now owns the live range.
+                        count++;
+                    }
+                    catch { }
+                    finally { ReleaseCom((object)sub); }
                 }
             }
             finally
@@ -943,24 +946,35 @@ namespace EnhancedSearchAddIn
             return new Dictionary<string, object> { { "count", count } };
         }
 
+        private void DiscardClosedHighlights()
+        {
+            _tempHighlights.RemoveAll(snap =>
+            {
+                try { if (snap.Range.Start != null) return false; } catch { }
+                ReleaseCom((object)snap.Range);
+                return true;
+            });
+        }
+
         private object ClearTempHighlights()
         {
+            DiscardClosedHighlights();
             if (_tempHighlights.Count == 0) return new Dictionary<string, object> { { "count", 0 } };
             int count = 0;
-            dynamic doc = null;
-            try { doc = GetActiveDocument(); } catch { }
+            dynamic doc = GetActiveDocument();
+            Tuple<string, object> docKey = GetDocKey(doc);
+            var owned = _tempHighlights.FindAll(snap => snap.DocumentKey.Equals(docKey));
+            if (owned.Count == 0) return new Dictionary<string, object> { { "count", 0 } };
+            EnsureWritableDocument(doc);
             bool prevUpdate = true;
             bool prevTrack = false;
             bool undoStarted = false;
             try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
-            if (doc != null)
-            {
-                try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
-            }
+            try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
             try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord("清除临时高亮"); undoStarted = true; } } catch { }
             try
             {
-                foreach (var snap in _tempHighlights)
+                foreach (var snap in owned)
                 {
                     try
                     {
@@ -970,7 +984,7 @@ namespace EnhancedSearchAddIn
                     catch { }
                     finally { ReleaseCom((object)snap.Range); }
                 }
-                _tempHighlights.Clear();
+                _tempHighlights.RemoveAll(snap => snap.DocumentKey.Equals(docKey));
             }
             finally
             {
@@ -983,6 +997,8 @@ namespace EnhancedSearchAddIn
 
         private object BeginUndoGroup(Dictionary<string, object> p)
         {
+            // Bind the batch even on hosts where a custom undo record isn't supported.
+            _batchDocKey = GetDocKey(GetActiveDocument());
             string label = GetStr(p, "label", "增强搜索批量操作");
             if (!_externalUndoActive)
             {
@@ -993,6 +1009,7 @@ namespace EnhancedSearchAddIn
 
         private object EndUndoGroup()
         {
+            _batchDocKey = null;
             if (_externalUndoActive)
             {
                 _externalUndoActive = false;
