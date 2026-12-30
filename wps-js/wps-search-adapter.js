@@ -567,13 +567,18 @@
         var hlIdx = nameToHlIndex(params.color);
         var cnt = 0;
         (params.matches || []).forEach(function (m) {
-          var sub = resolveSubRange(m.segmentId, m.start, m.length, m.oldText);
+          var sub = resolveSubRange(m.segmentId, m.start, m.length, m.matchText || m.oldText);
           if (!sub) return;
-          var orig = 0;
-          try { orig = Number(sub.HighlightColorIndex) || 0; } catch (e) { }
-          if (orig === 9999999) orig = 0;
-          tempHighlights.push({ range: sub, orig: orig });
-          try { sub.HighlightColorIndex = hlIdx; cnt++; } catch (e) { }
+          // Mixed or unreadable formatting cannot be safely restored with a single color.
+          var orig;
+          try { orig = sub.HighlightColorIndex; } catch (e) { return; }
+          if (orig == null || orig === '' || !isFinite(Number(orig)) || Number(orig) === 9999999) return;
+          orig = Number(orig);
+          try {
+            sub.HighlightColorIndex = hlIdx;
+            tempHighlights.push({ range: sub, orig: orig });
+            cnt++;
+          } catch (e) { }
         });
         return { count: cnt };
       });
@@ -617,7 +622,7 @@
         var aCnt = 0;
         var skipped = 0;
         (params.matches || []).forEach(function (m) {
-          var subA = resolveSubRange(m.segmentId, m.start, m.length, m.oldText);
+          var subA = resolveSubRange(m.segmentId, m.start, m.length, m.matchText || m.oldText);
           if (!subA) { skipped++; return; }
           try {
             if (action.type === 'bold') subA.Font.Bold = 1;

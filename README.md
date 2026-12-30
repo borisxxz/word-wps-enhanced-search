@@ -101,6 +101,12 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent
 WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 ```
 
+### WPS JSAPI 高亮与标注验收（开发版）
+
+在临时文档输入 `cat cat`，搜索 `cat`，再把第一处改成 `dog`。临时高亮和批量标注应只作用于第二处，清除临时高亮应恢复第二处原有颜色。若两处都改动，临时高亮应显示 0 处。原高亮颜色混合或无法读取时会跳过临时高亮，防止清除时覆盖原格式。建议编辑文档后重新搜索。
+
+Node 测试使用模拟范围核对写入、跳过及恢复行为。发布前还需在真实 WPS JSAPI 宿主复核显示和撤销效果。Windows 原生 COM 插件有独立的验收流程。
+
 ### 运行测试
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml

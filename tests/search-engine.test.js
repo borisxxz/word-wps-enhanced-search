@@ -214,6 +214,55 @@ describe('Plugin 1: Enhanced Search Engine', () => {
     delete global.Application;
   });
 
+  it('WPS skips stale search hits and only restores successfully highlighted ranges', (t) => {
+    let text = 'cat cat\r';
+    const writes = [];
+    let blocked = false;
+    let originalColor = 3;
+    function range(start = 0, end = text.length) {
+      return {
+        Start: start, End: end,
+        get Text() { return text.slice(this.Start, this.End); },
+        get Duplicate() { return range(this.Start, this.End); },
+        SetRange(s, e) { this.Start = s; this.End = e; },
+        get HighlightColorIndex() { return originalColor; },
+        set HighlightColorIndex(value) {
+          if (blocked) throw new Error('locked range');
+          writes.push([this.Start, value]);
+        }
+      };
+    }
+    global.Application = { ActiveDocument: {
+      Name: 'synthetic.docx', Paragraphs: { Count: 1, Item: () => ({ Range: range() }) }
+    } };
+    t.after(() => { delete global.Application; });
+    require('../wps-js/wps-search-adapter.js');
+    const invoke = global.WpsSearchHost.invoke;
+    const { segments } = invoke('doc.extractSegments', {
+      tables: false, headersFooters: false, textBoxes: false, footnotes: false
+    });
+    const { matches } = Engine.runSearch(segments, { mode: 'regex', query: 'cat' });
+    assert.equal(matches.length, 2);
+    text = 'dog cat\r';
+    assert.equal(invoke('doc.highlightMatches', { matches, color: 'yellow' }).count, 1);
+    assert.equal(invoke('doc.clearTempHighlights', {}).count, 1);
+    assert.deepEqual(writes, [[4, 7], [4, 3]]);
+    const action = { type: 'highlight', color: 'none' };
+    assert.deepEqual(invoke('doc.annotateMatches', { matches, action }), { count: 1, skipped: 1 });
+    assert.deepEqual(writes.pop(), [4, 0]);
+    blocked = true;
+    assert.equal(invoke('doc.highlightMatches', { matches, color: 'yellow' }).count, 0);
+    blocked = false;
+    assert.equal(invoke('doc.clearTempHighlights', {}).count, 0);
+    for (originalColor of [9999999, undefined]) {
+      assert.equal(invoke('doc.highlightMatches', { matches, color: 'yellow' }).count, 0);
+      assert.equal(invoke('doc.clearTempHighlights', {}).count, 0);
+    }
+    const legacy = [{ segmentId: matches[0].segmentId, start: 0, length: 3, oldText: 'cat' }];
+    assert.deepEqual(invoke('doc.annotateMatches', { matches: legacy, action }), { count: 0, skipped: 1 });
+    assert.deepEqual(writes, [[4, 7], [4, 3]]);
+  });
+
   it('exports deduplicated TXT and CSV cleanly (with formula-injection guard)', () => {
     const res = Engine.runSearch(SAMPLE_SEGMENTS, { mode: 'regex', query: '\\d+' });
     const csv = Engine.exportMatches(res.matches, 'csv', { dedupe: true });

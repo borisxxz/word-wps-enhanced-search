@@ -959,8 +959,9 @@
       if (!state.matches.length) return;
       var hlColor = ($('selHlColor') && $('selHlColor').value) || 'yellow';
       bridge.call('doc.highlightMatches', { matches: state.matches, color: hlColor }).then(function (r) {
-        state.hasTempHighlights = true;
-        setStatus(i18n.t('statusDoneHighlight', { n: (r && r.count) || state.matches.length }), 'ok');
+        var count = (r && r.count) || 0;
+        state.hasTempHighlights = count > 0;
+        setStatus(i18n.t('statusDoneHighlight', { n: count }), count === state.matches.length ? 'ok' : 'err');
       }).catch(function (e) { setStatus(e.message, 'err'); });
     };
 
