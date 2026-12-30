@@ -14,6 +14,10 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ## 界面预览 / Screenshots
 
+下图展示已发布界面。开发分支的 Windows 原生面板和 WPS JS 面板均已改用固定搜索操作栏，滚动筛选条件时仍能搜索、高亮和清除高亮。标签支持左右方向键切换。WPS JS 命中列表支持上下方向键、Home / End 移动焦点，按 Enter 或空格定位。
+
+开发者可在构建后用 `powershell -NoProfile -File tests/pane-layout-smoke.ps1` 验证原生面板。已安装 Microsoft Edge 和 Playwright 时，用 `node tests/taskpane-smoke.cjs` 在离线模拟文档上验证 WPS JS 面板。两项检查均无需启动 Office。
+
 | 搜索替换（正则 + 中文宏 + 7 色高亮） | 批量多规则清洗 & 具体命中预演 |
 | :---: | :---: |
 | ![搜索替换主面板](docs/screenshots/01-search-replace.png) | ![批量清洗面板](docs/screenshots/02-batch-clean.png) |

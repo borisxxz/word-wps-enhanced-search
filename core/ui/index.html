@@ -39,15 +39,16 @@
             </div>
 
             <div class="row" style="justify-content:space-between;">
-              <span class="hint-text" data-i18n="modeRegex">正则 + 宏</span>
+              <label class="field-label" for="txtQuery" id="queryLabel">查找表达式</label>
               <button class="btn-link-xs" id="btnJumpRegexRef" data-i18n="btnOpenRegexRef" type="button">正则表</button>
             </div>
-            <textarea id="txtQuery" class="mono" rows="2" aria-label="Search Query"></textarea>
+            <textarea id="txtQuery" class="mono" rows="2"></textarea>
             <div class="quick-try-row" id="quickExamples"></div>
             <div class="query-hint" id="queryHint" style="display:none;"></div>
 
+            <label class="field-label" for="txtReplace" id="replaceLabel">替换为</label>
             <div class="row">
-              <input type="text" id="txtReplace" class="mono" aria-label="Replace Text" />
+              <input type="text" id="txtReplace" class="mono" />
               <button class="ctx-help-btn" data-help="replace" type="button" title="Replace directives">?</button>
               <button class="btn btn-sm" id="btnSavePreset" data-i18n="btnSavePreset" title="收藏当前模式与表达式">收藏</button>
             </div>
@@ -72,11 +73,6 @@
               </label>
             </div>
 
-            <div class="row">
-              <button class="btn btn-primary" style="flex:1.3;" id="btnSearch" data-i18n="btnSearch" title="Enter">搜索</button>
-              <button class="btn btn-sm" style="flex:1;" id="btnHighlight" data-i18n="btnHighlight">高亮全部</button>
-              <button class="btn btn-sm" style="flex:1;" id="btnClearHighlight" data-i18n="btnClearHighlight" title="Esc">清高亮</button>
-            </div>
             <div class="row">
               <span class="hint-text" data-i18n="hlColorLabel" style="white-space:nowrap;">高亮颜色</span>
               <select id="selHlColor" style="flex:1;">
@@ -158,9 +154,14 @@
           </div>
         </div>
 
+        <div class="row search-actions">
+          <button class="btn btn-primary" style="flex:1.3;" id="btnSearch" data-i18n="btnSearch" title="Enter">搜索</button>
+          <button class="btn btn-sm" style="flex:1;" id="btnHighlight" data-i18n="btnHighlight">高亮全部</button>
+          <button class="btn btn-sm" style="flex:1;" id="btnClearHighlight" data-i18n="btnClearHighlight" title="Esc">清高亮</button>
+        </div>
         <div class="results-pane">
           <div class="results-header">
-            <span id="resultsCount">暂无匹配结果</span>
+            <span id="resultsCount" aria-live="polite">暂无匹配结果</span>
             <div class="row" style="gap:4px;">
               <button class="btn btn-xs" id="btnPrevMatch" title="上一处 (Shift+F3)">▲</button>
               <button class="btn btn-xs" id="btnNextMatch" title="下一处 (F3)">▼</button>
@@ -278,8 +279,7 @@
     </main>
 
     <footer class="statusbar">
-      <span id="statusText" data-i18n="statusReadyBar">就绪 · Ctrl+F 查找 · F3 跳转</span>
-      <span id="statusExtra">v1.1</span>
+      <span id="statusText" role="status" aria-atomic="true" data-i18n="statusReadyBar">就绪 · Ctrl+F 查找 · F3 跳转</span>
     </footer>
   </div>
 

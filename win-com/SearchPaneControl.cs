@@ -136,17 +136,33 @@ namespace EnhancedSearchAddIn
         private ImageList _regexImgList;
 
         // Theme palette (WCAG AA compliant)
-        private static readonly Color ColBg = Color.FromArgb(243, 246, 250);
-        private static readonly Color ColCard = Color.White;
-        private static readonly Color ColBorder = Color.FromArgb(221, 228, 238);
-        private static readonly Color ColText = Color.FromArgb(15, 23, 42);
-        private static readonly Color ColMuted = Color.FromArgb(71, 85, 105);
-        private static readonly Color ColBlue = Color.FromArgb(37, 99, 235);
-        private static readonly Color ColBlueBg = Color.FromArgb(239, 246, 255);
-        private static readonly Color ColBlueBorder = Color.FromArgb(191, 219, 254);
-        private static readonly Color ColDanger = Color.FromArgb(220, 38, 38);
-        private static readonly Color ColDangerBg = Color.FromArgb(254, 242, 242);
-        private static readonly Color ColDangerBorder = Color.FromArgb(252, 165, 165);
+        // Use the Windows application theme when the add-in loads. Do not change the Office process theme.
+        private static bool IsDarkTheme()
+        {
+            if (SystemInformation.HighContrast) return SystemColors.Window.GetBrightness() < 0.5F;
+            try
+            {
+                object value = Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1);
+                return value is int && (int)value == 0;
+            }
+            catch { return false; }
+        }
+
+        private static readonly bool Dark = IsDarkTheme();
+        private static readonly Color ColBg = Dark ? Color.FromArgb(16, 32, 34) : Color.FromArgb(238, 245, 244);
+        private static readonly Color ColCard = Dark ? Color.FromArgb(24, 46, 48) : Color.White;
+        private static readonly Color ColAlt = Dark ? Color.FromArgb(33, 60, 61) : Color.FromArgb(245, 249, 248);
+        private static readonly Color ColBorder = Dark ? Color.FromArgb(71, 99, 101) : Color.FromArgb(201, 216, 214);
+        private static readonly Color ColText = Dark ? Color.FromArgb(240, 250, 249) : Color.FromArgb(18, 45, 47);
+        private static readonly Color ColMuted = Dark ? Color.FromArgb(183, 205, 206) : Color.FromArgb(69, 96, 98);
+        private static readonly Color ColAccent = Dark ? Color.FromArgb(121, 228, 204) : Color.FromArgb(9, 102, 94);
+        private static readonly Color ColOnPrimary = Dark ? ColBg : Color.White;
+        private static readonly Color ColAccentBg = Dark ? Color.FromArgb(32, 73, 68) : Color.FromArgb(226, 245, 240);
+        private static readonly Color ColAccentBorder = Dark ? Color.FromArgb(84, 142, 131) : Color.FromArgb(148, 207, 196);
+        private static readonly Color ColDanger = Dark ? Color.FromArgb(255, 181, 175) : Color.FromArgb(172, 48, 48);
+        private static readonly Color ColDangerBg = Dark ? Color.FromArgb(73, 37, 43) : Color.FromArgb(254, 242, 242);
+        private static readonly Color ColDangerBorder = Dark ? Color.FromArgb(179, 100, 104) : Color.FromArgb(252, 165, 165);
         private static readonly Color ColPillBg = Color.FromArgb(254, 240, 138);
         private static readonly Color ColPillText = Color.FromArgb(120, 53, 15);
         private static readonly Color ColNewPillBg = Color.FromArgb(209, 250, 229);
@@ -341,9 +357,9 @@ namespace EnhancedSearchAddIn
             _fontMonoSmall = new Font("Consolas", 8.6F, FontStyle.Regular);
 
             _brCardBg = new SolidBrush(ColCard);
-            _brZebraBg = new SolidBrush(Color.FromArgb(249, 251, 254));
-            _brSelBg = new SolidBrush(ColBlueBg);
-            _brHdrBg = new SolidBrush(Color.FromArgb(248, 250, 252));
+            _brZebraBg = new SolidBrush(ColAlt);
+            _brSelBg = new SolidBrush(ColAccentBg);
+            _brHdrBg = new SolidBrush(ColAlt);
             _brMatchPill = new SolidBrush(ColPillBg);
             _brNewPill = new SolidBrush(ColNewPillBg);
             _penBorder = new Pen(ColBorder, 1);
@@ -358,12 +374,26 @@ namespace EnhancedSearchAddIn
             _lineH = Math.Max(S(18), TextRenderer.MeasureText("中文Ag", _fontBase).Height);
 
             BuildUI();
+            if (Dark) ThemeInputs(this);
             InitDefaults();
             UpdateModeControls();
             RebuildQuickExamples();
             UpdateToolTips();
             SelectPage(0);
             SizeChanged += (s, e) => UpdateWrapLabelWidths();
+        }
+
+        private static void ThemeInputs(Control root)
+        {
+            foreach (Control child in root.Controls)
+            {
+                if (child is TextBoxBase || child is ComboBox || child is NumericUpDown || child is ListBox)
+                {
+                    child.BackColor = ColCard;
+                    child.ForeColor = ColText;
+                }
+                else if (child.HasChildren) ThemeInputs(child);
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -409,6 +439,10 @@ namespace EnhancedSearchAddIn
                 var bmp = RibbonIcons.CreateButtonIcon(kind, sz, color);
                 _ownedImages.Add(bmp);
                 btn.Image = bmp;
+                btn.SizeChanged += (sender, args) => {
+                    Image icon = btn.ClientSize.Width >= S(100) ? bmp : null;
+                    if (btn.Image != icon) btn.Image = icon;
+                };
                 btn.ImageAlign = ContentAlignment.MiddleCenter;
                 btn.TextAlign = ContentAlignment.MiddleCenter;
                 btn.TextImageRelation = TextImageRelation.ImageBeforeText;
@@ -521,8 +555,8 @@ namespace EnhancedSearchAddIn
                 Width = S(20),
                 Height = Math.Max(S(20), _lineH + S(1)),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = ColBlueBg,
-                ForeColor = ColBlue,
+                BackColor = ColAccentBg,
+                ForeColor = ColAccent,
                 Font = _fontSmallBold,
                 UseMnemonic = false,
                 Cursor = Cursors.Hand,
@@ -533,8 +567,8 @@ namespace EnhancedSearchAddIn
                 AccessibleName = "Feature Help"
             };
             b.FlatAppearance.BorderSize = 1;
-            b.FlatAppearance.BorderColor = ColBlueBorder;
-            b.FlatAppearance.MouseOverBackColor = Color.FromArgb(219, 234, 254);
+            b.FlatAppearance.BorderColor = ColAccentBorder;
+            b.FlatAppearance.MouseOverBackColor = ColAccentBg;
             b.Click += (s, e) => ShowFeatureHelp(topicKey);
             _ctxHelpBtns[topicKey] = b;
             return b;
@@ -755,11 +789,11 @@ namespace EnhancedSearchAddIn
             b.FlatAppearance.BorderSize = 1;
             if (style == "primary")
             {
-                b.BackColor = ColBlue;
-                b.ForeColor = Color.White;
+                b.BackColor = ColAccent;
+                b.ForeColor = ColOnPrimary;
                 b.Font = _fontBold;
-                b.FlatAppearance.BorderColor = ColBlue;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 78, 216);
+                b.FlatAppearance.BorderColor = ColAccent;
+                b.FlatAppearance.MouseOverBackColor = Dark ? Color.FromArgb(172, 255, 234) : Color.FromArgb(4, 81, 77);
             }
             else if (style == "danger")
             {
@@ -767,23 +801,23 @@ namespace EnhancedSearchAddIn
                 b.ForeColor = ColDanger;
                 b.Font = _fontBase;
                 b.FlatAppearance.BorderColor = ColDangerBorder;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 226, 226);
+                b.FlatAppearance.MouseOverBackColor = ColDangerBg;
             }
             else if (style == "chip")
             {
-                b.BackColor = ColBlueBg;
-                b.ForeColor = ColBlue;
+                b.BackColor = ColAccentBg;
+                b.ForeColor = ColAccent;
                 b.Font = _fontMonoSmall;
-                b.FlatAppearance.BorderColor = ColBlueBorder;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(219, 234, 254);
+                b.FlatAppearance.BorderColor = ColAccentBorder;
+                b.FlatAppearance.MouseOverBackColor = ColAccentBg;
             }
             else if (style == "example")
             {
-                b.BackColor = Color.FromArgb(248, 250, 252);
-                b.ForeColor = ColBlue;
+                b.BackColor = ColAlt;
+                b.ForeColor = ColAccent;
                 b.Font = _fontSmall;
-                b.FlatAppearance.BorderColor = ColBlueBorder;
-                b.FlatAppearance.MouseOverBackColor = ColBlueBg;
+                b.FlatAppearance.BorderColor = ColAccentBorder;
+                b.FlatAppearance.MouseOverBackColor = ColAccentBg;
                 b.Dock = DockStyle.None;
                 b.AutoSize = true;
                 b.Height = Math.Max(S(23), _lineH + S(4));
@@ -792,27 +826,27 @@ namespace EnhancedSearchAddIn
             }
             else if (style == "toggle")
             {
-                b.BackColor = Color.FromArgb(248, 250, 252);
+                b.BackColor = ColAlt;
                 b.ForeColor = ColText;
                 b.Font = _fontSmall;
                 b.FlatAppearance.BorderColor = ColBorder;
-                b.FlatAppearance.MouseOverBackColor = ColBlueBg;
+                b.FlatAppearance.MouseOverBackColor = ColAccentBg;
             }
             else if (style == "link")
             {
                 b.BackColor = Color.Transparent;
-                b.ForeColor = ColBlue;
+                b.ForeColor = ColAccent;
                 b.Font = _fontSmallBold;
                 b.FlatAppearance.BorderSize = 0;
-                b.FlatAppearance.MouseOverBackColor = ColBlueBg;
+                b.FlatAppearance.MouseOverBackColor = ColAccentBg;
             }
             else
             {
-                b.BackColor = Color.White;
+                b.BackColor = ColCard;
                 b.ForeColor = ColText;
                 b.Font = _fontBase;
                 b.FlatAppearance.BorderColor = ColBorder;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
+                b.FlatAppearance.MouseOverBackColor = ColAlt;
             }
             return b;
         }
@@ -923,7 +957,7 @@ namespace EnhancedSearchAddIn
                 Dock = DockStyle.Top,
                 Height = hdrH,
                 ColumnCount = 2,
-                BackColor = Color.White,
+                BackColor = Color.FromArgb(16, 61, 59),
                 Padding = SP(12, 6, 12, 6)
             };
             topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -934,7 +968,7 @@ namespace EnhancedSearchAddIn
                 Text = "增强搜索",
                 AutoSize = true,
                 Font = _fontTitle,
-                ForeColor = ColText,
+                ForeColor = Color.White,
                 UseMnemonic = false,
                 Anchor = AnchorStyles.Left,
                 Margin = SP(0, 2, 0, 2)
@@ -946,7 +980,7 @@ namespace EnhancedSearchAddIn
                 Width = S(50),
                 Height = Math.Max(S(26), _lineH + S(6)),
                 FlatStyle = FlatStyle.Flat,
-                BackColor = Color.White,
+                BackColor = ColCard,
                 ForeColor = ColMuted,
                 Font = _fontSmallBold,
                 UseMnemonic = false,
@@ -969,7 +1003,7 @@ namespace EnhancedSearchAddIn
                 Height = navH,
                 ColumnCount = navLabels.Length,
                 RowCount = 2,
-                BackColor = Color.White,
+                BackColor = ColCard,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
@@ -986,7 +1020,7 @@ namespace EnhancedSearchAddIn
                     Text = navLabels[i],
                     Dock = DockStyle.Fill,
                     FlatStyle = FlatStyle.Flat,
-                    BackColor = Color.White,
+                    BackColor = ColCard,
                     ForeColor = ColMuted,
                     Font = _fontBase,
                     Cursor = Cursors.Hand,
@@ -995,7 +1029,7 @@ namespace EnhancedSearchAddIn
                     AccessibleName = navLabels[i]
                 };
                 b.FlatAppearance.BorderSize = 0;
-                b.FlatAppearance.MouseOverBackColor = Color.FromArgb(248, 250, 252);
+                b.FlatAppearance.MouseOverBackColor = ColAlt;
                 b.Click += (s, e) => SelectPage(idx);
                 _navBtns[i] = b;
                 navBar.Controls.Add(b, i, 0);
@@ -1012,7 +1046,7 @@ namespace EnhancedSearchAddIn
                 Dock = DockStyle.Bottom,
                 Height = statusH,
                 ColumnCount = 2,
-                BackColor = Color.White,
+                BackColor = ColCard,
                 Padding = SP(10, 3, 8, 3)
             };
             statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -1064,9 +1098,10 @@ namespace EnhancedSearchAddIn
             {
                 bool active = i == idx;
                 _pages[i].Visible = active;
-                _navBtns[i].ForeColor = active ? ColBlue : ColMuted;
+                _navBtns[i].ForeColor = active ? ColAccent : ColMuted;
+                _navBtns[i].BackColor = active ? ColAccentBg : ColCard;
                 _navBtns[i].Font = active ? _fontBold : _fontBase;
-                _navIndicators[i].BackColor = active ? ColBlue : ColBorder;
+                _navIndicators[i].BackColor = active ? ColAccent : ColBorder;
             }
             if (idx == 2) RefreshExtractPreview();
             if (idx == 3) ResizeRegexRefColumns();
@@ -1090,7 +1125,7 @@ namespace EnhancedSearchAddIn
             {
                 int y = _splitSearch.SplitterDistance + _splitSearch.SplitterWidth / 2;
                 int cx = _splitSearch.Width / 2;
-                using (var br = new SolidBrush(Color.FromArgb(148, 163, 184)))
+                using (var br = new SolidBrush(ColMuted))
                 {
                     int r = Math.Max(2, S(2));
                     for (int k = -2; k <= 2; k++)
@@ -1174,8 +1209,8 @@ namespace EnhancedSearchAddIn
                 Text = "输入关键词、正则或点击下方一键示例（如 \\money / \\date）...",
                 Location = new Point(S(5), S(4)),
                 AutoSize = true,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(148, 163, 184),
+                BackColor = ColCard,
+                ForeColor = ColMuted,
                 Font = _fontSmall,
                 UseMnemonic = false,
                 Cursor = Cursors.IBeam
@@ -1315,13 +1350,15 @@ namespace EnhancedSearchAddIn
             act1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
             act1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
             act1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
-            _btnSearch = MakeBtn(" 搜索文档", "primary", 34); ApplyBtnIcon(_btnSearch, "search", Color.White); _btnSearch.Click += (s, e) => RunSearch();
+            _btnSearch = MakeBtn(" 搜索文档", "primary", 34); ApplyBtnIcon(_btnSearch, "search", ColOnPrimary); _btnSearch.Click += (s, e) => RunSearch();
             _btnHl = MakeBtn(" 高亮全部", "default", 34); ApplyBtnIcon(_btnHl, "highlight", ColText); _btnHl.Click += (s, e) => HighlightAllMatches();
             _btnClrHl = MakeBtn(" 清除高亮", "default", 34); ApplyBtnIcon(_btnClrHl, "clear", ColMuted); _btnClrHl.Click += (s, e) => ClearHighlights();
             act1.Controls.Add(_btnSearch, 0, 0);
             act1.Controls.Add(_btnHl, 1, 0);
             act1.Controls.Add(_btnClrHl, 2, 0);
-            AddStackRow(c1, act1);
+            // Pin primary actions above the splitter, outside the scrolling options.
+            act1.Dock = DockStyle.Bottom;
+            act1.Padding = SP(0, 4, 0, 0);
 
             // Highlight Color Picker Bar (selectable color swatch + contextual '?'!)
             var hlColorRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 0, 0, 4) };
@@ -1355,7 +1392,7 @@ namespace EnhancedSearchAddIn
             var act2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
             act2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             act2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            _btnRepOne = MakeBtn(" 替换选中并下一处", "default", 31); ApplyBtnIcon(_btnRepOne, "replace", ColBlue); _btnRepOne.Click += (s, e) => ReplaceMatches(true);
+            _btnRepOne = MakeBtn(" 替换选中并下一处", "default", 31); ApplyBtnIcon(_btnRepOne, "replace", ColAccent); _btnRepOne.Click += (s, e) => ReplaceMatches(true);
             _btnRepAll = MakeBtn(" 全部保格式替换", "danger", 31); ApplyBtnIcon(_btnRepAll, "replace", ColDanger); _btnRepAll.Click += (s, e) => ReplaceMatches(false);
             act2.Controls.Add(_btnRepOne, 0, 0);
             act2.Controls.Add(_btnRepAll, 1, 0);
@@ -1502,6 +1539,7 @@ namespace EnhancedSearchAddIn
 
             topScroll.Controls.Add(stack);
             _splitSearch.Panel1.Controls.Add(topScroll);
+            _splitSearch.Panel1.Controls.Add(act1);
 
             // --- BOTTOM PANEL (OwnerDraw Results Card) ---
             var resCard = new Panel
@@ -1663,7 +1701,7 @@ namespace EnhancedSearchAddIn
                     {
                         Text = _isZh ? "支持简繁同搜、全半角忽略、1~2 字拼写容错（点下方“搜索选项”调距离）" : "SC/TC equiv, full/half-width & typo tolerance (adjust distance in Options)",
                         AutoSize = true,
-                        ForeColor = ColBlue,
+                        ForeColor = ColAccent,
                         Font = _fontSmall,
                         UseMnemonic = false,
                         Margin = SP(0, 5, 0, 2)
@@ -1705,7 +1743,7 @@ namespace EnhancedSearchAddIn
             var rect = new Rectangle(e.Bounds.X + S(4), e.Bounds.Y, Math.Max(1, e.Bounds.Width - S(8)), e.Bounds.Height);
             if (e.ColumnIndex == 0)
             {
-                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmallBold, rect, sel ? ColBlue : ColText,
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmallBold, rect, sel ? ColAccent : ColText,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 return;
             }
@@ -1868,7 +1906,7 @@ namespace EnhancedSearchAddIn
             bool isFmtOnly = m == 3;
 
             _txtQuery.Enabled = !isFmtOnly;
-            _txtQuery.BackColor = isFmtOnly ? Color.FromArgb(241, 245, 249) : Color.White;
+            _txtQuery.BackColor = isFmtOnly ? ColAlt : ColCard;
             _lblQueryPlaceholder.Visible = !isFmtOnly && string.IsNullOrEmpty(_txtQuery.Text);
             _lblQueryPlaceholder.Text = isRegex
                 ? (_isZh ? "输入关键词、正则或点击下方一键示例（如 \\money / \\date）..." : "Type keyword, regex, or click an example below (e.g. \\money)...")
@@ -1885,7 +1923,7 @@ namespace EnhancedSearchAddIn
             _chkPuncSpace.Enabled = isFuzzy;
             _chkScTc.Enabled = isBool || isFuzzy;
             _cboFuzzyDist.Enabled = isFuzzy;
-            _lblFuzzyDist.ForeColor = isFuzzy ? ColMuted : Color.FromArgb(148, 163, 184);
+            _lblFuzzyDist.ForeColor = isFuzzy ? ColAccent : ColMuted;
         }
 
         private void ValidateQueryLive()
@@ -1898,7 +1936,7 @@ namespace EnhancedSearchAddIn
             string q = _txtQuery.Text;
             if (string.IsNullOrWhiteSpace(q))
             {
-                _txtQuery.BackColor = Color.White;
+                _txtQuery.BackColor = ColCard;
                 _lblQueryHint.Visible = false;
                 return;
             }
@@ -1930,11 +1968,11 @@ namespace EnhancedSearchAddIn
                 }
                 else
                 {
-                    _txtQuery.BackColor = Color.White;
+                    _txtQuery.BackColor = ColCard;
                     if (!string.IsNullOrEmpty(expanded) && expanded != q && _cboMode.SelectedIndex == 0)
                     {
                         string preview = expanded.Length > 72 ? expanded.Substring(0, 72) + "…" : expanded;
-                        _lblQueryHint.ForeColor = ColBlue;
+                        _lblQueryHint.ForeColor = ColAccent;
                         _lblQueryHint.Text = (_isZh ? "✓ 宏已展开: " : "✓ Expanded: ") + preview;
                         _lblQueryHint.Visible = true;
                     }
@@ -1994,7 +2032,7 @@ namespace EnhancedSearchAddIn
             act.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             act.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             var btnPre = MakeBtn("预演命中结果", "default", 32); btnPre.Click += (s, e) => PreviewBatchRules();
-            _btnRunBatch = MakeBtn(" 一键执行批量清洗", "primary", 32); ApplyBtnIcon(_btnRunBatch, "play", Color.White); _btnRunBatch.Click += (s, e) => RunBatchRules();
+            _btnRunBatch = MakeBtn(" 一键执行批量清洗", "primary", 32); ApplyBtnIcon(_btnRunBatch, "play", ColOnPrimary); _btnRunBatch.Click += (s, e) => RunBatchRules();
             var btnExp = MakeBtn("导出 JSON 方案", "default", 28); btnExp.Click += (s, e) => ExportBatchProfiles();
             var btnImp = MakeBtn("导入 JSON 方案", "default", 28); btnImp.Click += (s, e) => ImportBatchProfiles();
             act.Controls.Add(btnPre, 0, 0);
@@ -2078,7 +2116,7 @@ namespace EnhancedSearchAddIn
             var rect = new Rectangle(e.Bounds.X + S(4), e.Bounds.Y, Math.Max(1, e.Bounds.Width - S(8)), e.Bounds.Height);
             if (e.ColumnIndex == 0)
             {
-                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmallBold, rect, ColBlue,
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, _fontSmallBold, rect, ColAccent,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 return;
             }
@@ -2200,7 +2238,7 @@ namespace EnhancedSearchAddIn
             btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
             btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
             btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30F));
-            var btnCopy = MakeBtn(" 复制命中文本", "primary", 32); ApplyBtnIcon(btnCopy, "copy", Color.White);
+            var btnCopy = MakeBtn(" 复制命中文本", "primary", 32); ApplyBtnIcon(btnCopy, "copy", ColOnPrimary);
             btnCopy.Click += (s, e) =>
             {
                 if (_matches.Count == 0) { SetStatus(_isZh ? "请先在「搜索替换」页执行搜索" : "Run a search first", true); return; }
@@ -2220,7 +2258,7 @@ namespace EnhancedSearchAddIn
             _txtExtractPreview = new TextBox
             {
                 Multiline = true, ReadOnly = true, Dock = DockStyle.Fill, Font = _fontMonoSmall,
-                ScrollBars = ScrollBars.Both, BackColor = Color.White, BorderStyle = BorderStyle.FixedSingle, Margin = SP(0, 2, 0, 6)
+                ScrollBars = ScrollBars.Both, BackColor = ColCard, BorderStyle = BorderStyle.FixedSingle, Margin = SP(0, 2, 0, 6)
             };
 
             var annoHdr = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 3) };
@@ -2382,9 +2420,9 @@ namespace EnhancedSearchAddIn
                 string ck = cats[i, 0];
                 b.Text = _isZh ? cats[i, 1] : cats[i, 2];
                 bool active = _activeRegexCat == ck;
-                b.BackColor = active ? ColBlue : Color.White;
-                b.ForeColor = active ? Color.White : ColText;
-                b.FlatAppearance.BorderColor = active ? ColBlue : ColBorder;
+                b.BackColor = active ? ColAccent : ColCard;
+                b.ForeColor = active ? ColOnPrimary : ColText;
+                b.FlatAppearance.BorderColor = active ? ColAccent : ColBorder;
             }
         }
 
@@ -2405,12 +2443,12 @@ namespace EnhancedSearchAddIn
                         && ex.ToLowerInvariant().IndexOf(kw) < 0)
                         return;
                 }
-                Color rowBg = (rowIdx++ % 2 == 1) ? Color.FromArgb(249, 251, 254) : ColCard;
+                Color rowBg = (rowIdx++ % 2 == 1) ? ColAlt : ColCard;
                 var lvi = new ListViewItem(tok)
                 {
                     Tag = cat + "|" + tok,
                     Font = _fontMonoSmall,
-                    ForeColor = cat == "combo" ? Color.FromArgb(109, 40, 217) : ColBlue,
+                    ForeColor = cat == "combo" ? (Dark ? Color.FromArgb(223, 199, 255) : Color.FromArgb(109, 40, 217)) : ColAccent,
                     BackColor = rowBg,
                     UseItemStyleForSubItems = false,
                     ToolTipText = tok + "  —  " + desc + "\r\n" + ex
@@ -2585,6 +2623,16 @@ namespace EnhancedSearchAddIn
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if ((keyData == Keys.Left || keyData == Keys.Right || keyData == Keys.Home || keyData == Keys.End)
+                && _navBtns != null && _navBtns[_currentPage].Focused)
+            {
+                int count = _navBtns.Length;
+                int next = keyData == Keys.Home ? 0 : keyData == Keys.End ? count - 1
+                    : (_currentPage + count + (keyData == Keys.Left ? -1 : 1)) % count;
+                SelectPage(next);
+                _navBtns[next].Focus();
+                return true;
+            }
             if (keyData == (Keys.Control | Keys.F))
             {
                 SelectPage(0);
@@ -3071,7 +3119,7 @@ namespace EnhancedSearchAddIn
                 {
                     _lblBatchEmpty.Text = _isZh ? "本次预演未命中任何文本（共 0 处）" : "No matches found for current rules (0 hits)";
                 }
-                _lblBatchSummaryLine.ForeColor = total > 0 ? ColBlue : ColMuted;
+                _lblBatchSummaryLine.ForeColor = total > 0 ? ColAccent : ColMuted;
                 _lblBatchSummaryLine.Text = sumParts.Count > 0
                     ? (_isZh
                         ? string.Format("预演共 {0} 处（{1}）", total, string.Join(" · ", sumParts.ToArray()))
@@ -3571,7 +3619,7 @@ namespace EnhancedSearchAddIn
             string[] labels = _isZh
                 ? new[] { "搜索替换", "批量清洗", "提取标注", "正则语法" }
                 : new[] { "Find & Replace", "Batch Clean", "Extract & Tag", "Regex Ref" };
-            for (int i = 0; i < _navBtns.Length; i++) _navBtns[i].Text = labels[i];
+            for (int i = 0; i < _navBtns.Length; i++) _navBtns[i].AccessibleName = _navBtns[i].Text = labels[i];
             TranslateControlTree(this, _isZh);
             UpdateToggleButtonTexts();
 
@@ -3644,7 +3692,7 @@ namespace EnhancedSearchAddIn
         private void SetStatus(string msg, bool isErr = false)
         {
             _lblStatus.Text = msg;
-            _lblStatus.ForeColor = isErr ? ColDanger : ColBlue;
+            _lblStatus.ForeColor = isErr ? ColDanger : ColAccent;
         }
     }
 }

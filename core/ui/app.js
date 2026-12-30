@@ -329,6 +329,9 @@
       var tr = i18n.t(key);
       if (tr && tr !== key) el.textContent = tr;
     });
+    document.documentElement.lang = i18n.getLang();
+    $('queryLabel').textContent = isZh ? '查找表达式' : 'Find';
+    $('replaceLabel').textContent = isZh ? '替换为' : 'Replace with';
     $('btnLangToggle').textContent = isZh ? 'EN' : '中文';
     $('hostBadge').textContent = bridge.hostType === 'win-com'
       ? i18n.t('hostLabelWin')
@@ -375,7 +378,9 @@
 
   function updateModeUI() {
     document.querySelectorAll('#modePills .mode-pill').forEach(function (b) {
-      b.classList.toggle('active', b.getAttribute('data-mode') === state.mode);
+      var active = b.getAttribute('data-mode') === state.mode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
     var isFmtOnly = state.mode === 'formatOnly';
     var phKey = state.mode === 'regex' ? 'queryPlaceholderRegex'
@@ -561,7 +566,7 @@
       var m = state.matches[i];
       var selCls = i === state.selectedMatchIndex ? ' selected' : '';
       var pg = m.page > 0 ? ('P' + m.page) : '—';
-      html += '<div class="result-item' + selCls + '" data-idx="' + i + '">' +
+      html += '<div role="button" tabindex="0" class="result-item' + selCls + '" data-idx="' + i + '">' +
         '<div class="result-meta"><span class="loc-tag">' + escapeHtml(formatLocationForUi(m.locationLabel)) + '</span><span>' + pg + '</span></div>' +
         '<div class="result-snippet">' + escapeHtml(m.before) + '<mark>' + escapeHtml(m.matchText) + '</mark>' + escapeHtml(m.after) + '</div>' +
         '</div>';
@@ -570,7 +575,29 @@
       html += '<div class="empty-box">… (' + state.matches.length + ' total, showing first ' + cap + ')</div>';
     }
     listEl.innerHTML = html;
-    listEl.querySelectorAll('.result-item').forEach(function (card) {
+    var cards = listEl.querySelectorAll('.result-item');
+    var current = cards[state.selectedMatchIndex] || cards[0];
+    cards.forEach(function (card, index) {
+      card.tabIndex = card === current ? 0 : -1;
+      card.onkeydown = function (event) {
+        if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        var next;
+        if (event.key === 'ArrowDown') next = Math.min(index + 1, cards.length - 1);
+        else if (event.key === 'ArrowUp') next = Math.max(index - 1, 0);
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = cards.length - 1;
+        if (next !== undefined) {
+          event.preventDefault();
+          card.tabIndex = -1;
+          cards[next].tabIndex = 0;
+          cards[next].focus();
+          return;
+        }
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          card.click();
+        }
+      };
       card.onclick = function () {
         selectMatch(parseInt(card.getAttribute('data-idx'), 10));
       };
@@ -586,6 +613,7 @@
     items.forEach(function (el) {
       var active = parseInt(el.getAttribute('data-idx'), 10) === idx;
       el.classList.toggle('selected', active);
+      el.tabIndex = active ? 0 : -1;
       if (active && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
     });
     bridge.call('doc.selectMatch', { segmentId: m.segmentId, start: m.start, length: m.length, expectedText: m.matchText })
@@ -892,12 +920,36 @@
     });
 
     // Tabs
-    document.querySelectorAll('.tab-btn').forEach(function (btn) {
+    var tabs = document.querySelectorAll('.tab-btn');
+    function markTab(button, active) {
+      button.classList.toggle('active', active);
+      button.tabIndex = active ? 0 : -1;
+      button.setAttribute('aria-selected', String(active));
+      $('pane-' + button.getAttribute('data-tab')).classList.toggle('active', active);
+    }
+    tabs.forEach(function (btn, index) {
+      var tab = btn.getAttribute('data-tab');
+      var panel = $('pane-' + tab);
+      btn.id = 'tab-' + tab;
+      btn.setAttribute('aria-controls', panel.id);
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', btn.id);
+      markTab(btn, btn.classList.contains('active'));
       btn.onclick = function () {
-        var tab = btn.getAttribute('data-tab');
-        document.querySelectorAll('.tab-btn').forEach(function (b) { b.classList.toggle('active', b === btn); });
-        document.querySelectorAll('.tab-pane').forEach(function (p) { p.classList.toggle('active', p.id === 'pane-' + tab); });
+        tabs.forEach(function (b) { markTab(b, b === btn); });
         if (tab === 'extract') updateExtractPreview();
+      };
+      btn.onkeydown = function (event) {
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        var next;
+        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        tabs[next].click();
+        tabs[next].focus();
       };
     });
 
