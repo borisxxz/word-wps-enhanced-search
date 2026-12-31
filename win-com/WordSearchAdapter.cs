@@ -881,8 +881,11 @@ namespace EnhancedSearchAddIn
                     catch { }
                 }
 
+                // WPS can reject an explicit COM Boolean. Keep the default and select last
+                // so a viewport change cannot leave only the caret at the end of the match.
+                _app.ActiveWindow.ScrollIntoView(sub);
+                EnsureSameScannedDoc(GetActiveDocument());
                 sub.Select();
-                _app.ActiveWindow.ScrollIntoView(sub, true);
                 return new Dictionary<string, object> { { "ok", true } };
             }
             catch (Exception ex)

@@ -13,7 +13,13 @@ public static class AdapterRangeSmoke
         public int Count { get { return 2; } }
         public Application ActiveWindow { get { return this; } }
         public bool ScreenUpdating = true;
-        public void ScrollIntoView(TextRange range, bool start) { }
+        public int ScrolledTo = -1;
+        public void ScrollIntoView(TextRange range)
+        {
+            ScrolledTo = range.Start;
+            // Exercise a host that leaves its caret at the end when scrolling.
+            ActiveDocument.Selected = range.End;
+        }
     }
 
     public sealed class Document
@@ -100,7 +106,7 @@ public static class AdapterRangeSmoke
             a.Text = "\U0001F600甲方+丙方。\r";
             var selection = (Fields)adapter.HandleRpc("doc.selectMatch", stale);
             int count = Replace(adapter, stale);
-            if ((bool)selection["ok"] || a.Selected != -1 || count != 0 || a.Text != "\U0001F600甲方+丙方。\r")
+            if ((bool)selection["ok"] || a.Selected != -1 || app.ScrolledTo != -1 || count != 0 || a.Text != "\U0001F600甲方+丙方。\r")
                 throw new Exception("Stale hit targeted another occurrence. Selected=" + a.Selected + " replaced=" + count);
 
             a.Text = b.Text;
@@ -112,9 +118,10 @@ public static class AdapterRangeSmoke
             var current = Scan(adapter);
             if (Replace(adapter, stale) != 0 || a.Text != b.Text)
                 throw new Exception("Reused a result from an earlier scan.");
-            adapter.HandleRpc("doc.selectMatch", current);
-            if (b.Selected != 5 || Replace(adapter, current) != 1 || b.Text != "\U0001F600甲方+乙方。\r")
-                throw new Exception("Current UTF-16 hit was not selected and replaced correctly.");
+            var located = (Fields)adapter.HandleRpc("doc.selectMatch", current);
+            if (!(bool)located["ok"] || b.Selected != 5 || app.ScrolledTo != 5 ||
+                Replace(adapter, current) != 1 || b.Text != "\U0001F600甲方+乙方。\r")
+                throw new Exception("Current UTF-16 hit was not selected, scrolled into view and replaced correctly.");
 
             adapter.HandleRpc("doc.beginUndoGroup", new Fields());
             try

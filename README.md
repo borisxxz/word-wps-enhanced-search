@@ -107,6 +107,8 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 
 ### 搜索结果与文档切换
 
+在 Windows 开发版中，Word 的独立窗口各有一个面板，WPS 同一窗口内的文档标签共用一个面板。切换标签后，点击功能区的“增强搜索面板”可收起或展开原面板。重新展开时可带入当前选区。切换文档后请重新搜索。
+
 修改查找表达式、范围或格式条件后，请重新搜索再替换。执行新的搜索、批量预演或清洗会重新读取段落，先前的命中不再用于跳转或写入。若某处原文已改动，插件会跳过该位置，保留同段内其他仍然有效的结果。
 
 批量清洗期间切换文档会中止后续规则。前面已完成的替换会保留，必要时请切回原文档检查并撤销。WPS 无法显示确认框时会取消需要确认的批量修改。
@@ -129,11 +131,15 @@ Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定
 
 脚本搜索 `😀甲方+甲方。`，把第二个“甲方”改为“丙方”，再用旧结果替换。预期跳过第二处，保留第一处。其他检查覆盖同路径重新打开、混色保护、跨文档高亮恢复、跨段选区、首页和奇偶页的六种页眉页脚，以及批量切窗后保留首条规则且不写入第二份文档。
 
-### Word 停靠面板验收
+### Windows Word 与 WPS 停靠面板验收
 
-在隔离的 Office 测试配置中，使用与 Word 位数相同的 Windows PowerShell 5.1 运行 [live-word-pane.ps1](tests/live-word-pane.ps1)。需要图形桌面及允许加载本地 COM 插件的 Word。脚本使用独立桌面和新进程，单独编译测试副本，隔离配置和日志。它临时写入当前用户下的随机 COM 标识和 Word 加载项键，关闭自动加载，只连接测试实例。正常退出和异常退出都执行清理。请让脚本自行结束。
+在允许加载本地 COM 插件的隔离测试配置中，用与宿主位数相同的 Windows PowerShell 5.1 运行 [live-office-pane.ps1](tests/live-office-pane.ps1)。需要图形桌面。脚本在独立桌面启动新进程，单独编译插件副本并隔离插件配置和日志。它在当前用户下临时注册随机 COM 标识和 Word 加载项键，禁用自动加载，只连接测试实例。原有 [Word 命令](tests/live-word-pane.ps1) 仍可用。
 
-测试从功能区打开两个真实停靠面板，核对查询框自动聚焦与选区填入、回车搜索、查询框及结果列表的 Esc、下拉菜单收起和切窗后的高亮恢复。默认跟随系统主题及缩放。`-Theme Dark -ScalePercent 150` 等参数只替换测试副本的配色和 DPI 输入，不改系统设置。此脚本不验证安装器或 Windows 版 WPS 的 COM 加载策略。
+WPS 测试还需明确指定 `-AllowTemporaryWpsEntry`。独立桌面仍共享当前用户的注册表。脚本只在已有的 `HKCU\Software\Kingsoft\Office\WPS\AddinsWL` 下添加本次测试标识，拒绝覆盖既有项。正常返回和捕获异常时都会清理并核对，请让脚本自行退出。此测试适用于提供中文功能区和多标签窗口的 Windows WPS，未覆盖正式插件安装和自动加载。
+
+两种宿主都从真实功能区打开面板。脚本先选中文末的“甲方”，检查查询框自动聚焦并全选，按回车定位文首，再按向下键定位文末并核对窗口滚动。随后检查查询框、结果列表和下拉菜单的 Esc，核对两份文档的高亮提示、实际颜色及正文是否保持原样。WPS 还会验证上一标签的搜索结果不能高亮新文档中相同位置的同词，并在关闭初始文档后继续使用原面板。
+
+默认跟随系统设置。`-Theme Dark -ScalePercent 150` 等参数只替换测试副本的配色和 DPI 输入。测试不切换用户桌面，按键只发送给已核对进程和焦点的测试控件。
 
 ### 运行测试
 ```powershell
@@ -146,6 +152,8 @@ powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\pane-layout-smo
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp Word
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp WPS
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-word-pane.ps1
+# 仅在允许临时添加单个 WPS 加载许可项的测试环境执行
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-office-pane.ps1 -HostApp WPS -AllowTemporaryWpsEntry
 # 以下两项安装集成检查依赖已注册的正式插件，请在独立测试环境执行
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS

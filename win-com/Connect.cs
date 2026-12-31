@@ -126,6 +126,9 @@ namespace EnhancedSearchAddIn
             }
         }
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
         private string GetActiveWindowKey(out object activeWinObj)
         {
             activeWinObj = Type.Missing;
@@ -136,7 +139,16 @@ namespace EnhancedSearchAddIn
                 {
                     dynamic win = app.ActiveWindow;
                     activeWinObj = win;
-                    try { return "hwnd:" + Convert.ToInt32(win.Hwnd); } catch { }
+                    try
+                    {
+                        // WPS tabs have distinct child HWNDs but share the frame's docking area.
+                        // Word SDI windows already return their own top-level HWND.
+                        const uint GA_ROOT = 2;
+                        IntPtr window = new IntPtr(Convert.ToInt32(win.Hwnd));
+                        IntPtr frame = GetAncestor(window, GA_ROOT);
+                        if (window != IntPtr.Zero) return "hwnd:" + (frame != IntPtr.Zero ? frame : window);
+                    }
+                    catch { }
                     try { return "cap:" + Convert.ToString(win.Caption); } catch { }
                 }
             }
