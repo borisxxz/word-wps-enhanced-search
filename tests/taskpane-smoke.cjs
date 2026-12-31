@@ -3,6 +3,80 @@ const { chromium } = require(process.env.PW_LIB || 'playwright');
 const { pathToFileURL } = require('node:url');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const installSyntheticWps = require('./synthetic-wps.cjs');
+const paneUrl = pathToFileURL(path.resolve(__dirname, '../core/ui/index.html')).href;
+
+async function testWpsSwitch(browser, colorScheme) {
+  const page = await browser.newPage({ viewport: { width: 360, height: 720 }, colorScheme, offline: true });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const colors = () => page.evaluate(() => [1, 2].map(i => Application.Documents.Item(i).Range(2, 4).HighlightColorIndex));
+  const writes = () => page.evaluate(() => [1, 2].map(i => Application.Documents.Item(i).writes));
+  const activate = i => page.evaluate(index => { Application.ActiveDocument = Application.Documents.Item(index); }, i);
+  try {
+    await page.addInitScript(installSyntheticWps);
+    await page.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
+    await page.goto(paneUrl);
+    await page.evaluate(() => {
+      const a = Application.Documents.Item(1), b = Application.Documents.Item(2);
+      a.Name = b.Name = 'range.docx';
+      a.DocID = b.DocID = 0;
+      a.Range(2, 4).HighlightColorIndex = 4;
+    });
+    await page.fill('#txtQuery', '甲方');
+    await page.press('#txtQuery', 'Enter');
+    await page.locator('.result-item').first().press('End');
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await page.evaluate(() => Application.ActiveDocument.selected), [2, 5]);
+    await page.evaluate(() => { Application.ActiveDocument.text = '😀甲方+丙方。\r'; });
+    await page.fill('#txtReplace', '乙方');
+    await page.press('#txtReplace', 'Enter');
+    assert.match(await page.textContent('#statusText'), /跳过替换/);
+    assert.deepEqual(await writes(), [[], []]);
+
+    await page.fill('#txtQuery', '甲方(?=[+])');
+    await page.click('#btnSearch');
+    await page.click('#btnHighlight');
+    assert.deepEqual(await colors(), [7, 3]);
+    await activate(2);
+    await page.click('#btnHighlight');
+    assert.match(await page.textContent('#statusText'), /活动文档已切换/);
+    await page.click('#btnSearch');
+    await page.click('#btnHighlight');
+    assert.deepEqual(await colors(), [7, 7]);
+    await page.click('#btnClearHighlight');
+    assert.deepEqual(await colors(), [7, 3]);
+    await activate(1);
+    await page.press('#txtQuery', 'Escape');
+    assert.deepEqual(await colors(), [4, 3]);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'txtQuery');
+
+    await page.click('#tab-batch');
+    await page.fill('#txtBatchRules', '甲方 => 乙方\n甲方 => 丁方');
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.click('#btnRunBatch');
+    assert.deepEqual(await writes(), [[], []]);
+    await page.evaluate(() => {
+      const invoke = WpsSearchHost.invoke;
+      WpsSearchHost.invoke = (method, params) => {
+        const result = invoke(method, params);
+        if (method === 'doc.replaceMatches') Application.ActiveDocument = Application.Documents.Item(2);
+        return result;
+      };
+    });
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('#btnRunBatch');
+    assert.match(await page.textContent('#statusText'), /已停止批量操作/);
+    assert.deepEqual(await writes(), [[2], []]);
+    assert.equal(await page.evaluate(() => Application.Documents.Item(1).text), '😀乙方+丙方。\r');
+    await page.click('#tab-search');
+    await page.click('#btnSearch');
+    assert.equal(await page.locator('.result-item').count(), 1, 'Search must work after the aborted batch');
+    assert.deepEqual(errors, []);
+    console.log('PASS WPS JS stale hit, Esc, cancel and batch switch', colorScheme);
+  } finally { await page.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({channel:'msedge', headless:true});
   try {
@@ -11,7 +85,7 @@ const assert = require('node:assert/strict');
       const errors=[];
       page.on('pageerror', e => errors.push(e.message));
       page.setDefaultTimeout(20000);
-      await page.goto(pathToFileURL(path.resolve(__dirname,'../core/ui/index.html')).href);
+      await page.goto(paneUrl);
       await page.waitForSelector('[aria-selected=true]');
       for (const lang of ['zh-CN','en-US']) {
         assert.equal(await page.locator('html').getAttribute('lang'),lang);
@@ -66,5 +140,6 @@ const assert = require('node:assert/strict');
       console.log('PASS', width, height, colorScheme);
       await page.close();
     }
+    for (const theme of ['light', 'dark']) await testWpsSwitch(browser, theme);
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e); process.exitCode=1;});

@@ -1,0 +1,49 @@
+'use strict';
+
+// Self-contained so Playwright can also install this JSAPI fixture before the pane loads.
+module.exports = function installSyntheticWps(extraStoryLength = 0) {
+  function makeDocument(name, origin = 0) {
+    const doc = { Name: name, text: '😀甲方+甲方。\r', selected: [], writes: [] };
+    const colors = new Map();
+    const visibleStart = origin + extraStoryLength;
+    function range(start = origin, end = visibleStart + doc.text.length) {
+      return {
+        get Start() { if (doc.closed) throw new Error('Document closed'); return start; },
+        End: end,
+        get StoryType() { return doc.storyType || 1; },
+        get HighlightColorIndex() {
+          const color = colors.get(this.Start) ?? 3;
+          for (let i = this.Start + 1; i < this.End; i++) if ((colors.get(i) ?? 3) !== color) return 9999999;
+          return color;
+        },
+        set HighlightColorIndex(value) {
+          for (let i = this.Start; i < this.End; i++) colors.set(i, value);
+        },
+        get Duplicate() { return range(this.Start, this.End); },
+        get Text() {
+          if (doc.blockedStart === this.Start) throw new Error('Range unavailable');
+          return doc.text.slice(Math.max(0, this.Start - visibleStart), Math.max(0, this.End - visibleStart));
+        },
+        set Text(value) {
+          const pos = this.Start - visibleStart;
+          doc.writes.push(pos);
+          doc.text = doc.text.slice(0, pos) + value + doc.text.slice(this.End - visibleStart);
+        },
+        SetRange(s, e) { start = s; this.End = e; },
+        Select() { doc.selected.push(this.Start); }
+      };
+    }
+    doc.Range = range;
+    doc.Paragraphs = { Count: 1, Item: () => ({ Range: range() }) };
+    return doc;
+  }
+
+  const first = makeDocument('first.docx');
+  const second = makeDocument('second.docx');
+  const app = globalThis.Application = {
+    ActiveDocument: first,
+    Documents: { Count: 2, Item: i => [first, second][i - 1] },
+    ActiveWindow: { ActivePane: { View: {} }, ScrollIntoView() {} }
+  };
+  return { first, second, app, makeDocument };
+};

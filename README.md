@@ -117,14 +117,25 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 
 在临时文档输入 `cat cat`，搜索 `cat`，再把第一处改成 `dog`。临时高亮和批量标注应只作用于第二处，清除临时高亮应恢复第二处原有颜色。若两处都改动，临时高亮应显示 0 处。原高亮颜色混合或无法读取时会跳过临时高亮，防止清除时覆盖原格式。建议编辑文档后重新搜索。
 
-Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定位及替换行为。Windows 测试需要先完成双架构构建。真实宿主中的显示和撤销效果由另列的 Office 验收脚本检查。
+Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定位及替换行为。离线 Edge 测试还会加载 WPS JS 适配器，在深浅主题下核对键盘替换、Esc 恢复、取消清洗和中途切窗。
+
+### Word / WPS 实机范围验收
+
+构建后，用 Windows PowerShell 5.1 单独运行 `tests/live-range-smoke.ps1`。脚本直接加载 `dist\win-com` 下的插件和 Rust 核心，无需安装或注册加载项。它会核对新建的隐藏宿主进程，在两个临时目录打开同名的合成文档，结束时关闭测试文档并删除临时文件。若无法确认新实例，脚本会停止。
+
+脚本搜索 `😀甲方+甲方。`，把第二个“甲方”改为“丙方”，再用旧结果替换。预期跳过第二处，保留第一处。其他检查覆盖同路径重新打开、混色保护、跨文档高亮恢复、跨段选区、首页和奇偶页的六种页眉页脚，以及批量切窗后保留首条规则且不写入第二份文档。
+
+Esc 通过 WinForms 查询框的按键消息测试。实际停靠面板的焦点与宿主快捷键仍需在加载项中检查。
 
 ### 运行测试
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/search-engine.test.js
 powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
-# 以下两项会启动实际 Office 宿主，须单独运行
+# 以下检查分别启动真实宿主
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp Word
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp WPS
+# 功能区与安装集成检查另需注册插件
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 ```
