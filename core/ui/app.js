@@ -19,8 +19,8 @@
     lastActionTs: 0,
     batchProfiles: [
       {
-        name: '公文标点与空格规范',
-        rulesText: '# 合并连续空格\n[ \\t\\u3000]{2,} =>  \n# 英文圆括号转中文括号\n\\(([^()]+)\\) => （$1）'
+        name: i18n.t('batchDefaultName'),
+        rulesText: i18n.t('batchDefaultRules')
       }
     ]
   };
@@ -28,6 +28,7 @@
   var validateTimer = null;
   var scanVersion = 0;
   var resultOptions = null;
+  var helpOpener = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -221,7 +222,7 @@
   var activeRegexCat = 'all';
   var selectedRegexRow = null;
 
-  function showFeatureHelp(topic) {
+  function showFeatureHelp(topic, opener) {
     var isZh = i18n.getLang() === 'zh-CN';
     var body = $('helpBody');
     var modal = $('helpModal');
@@ -240,14 +241,24 @@
         ? '【格式条件过滤】\n• 可按加粗、斜体、下划线、高亮、字体色（#DC2626 或 COLORED）、样式名、字体与字号过滤命中项。'
         : '[Format Filter]\n• Filter matches by bold, italic, underline, highlight, font color (#DC2626 or COLORED), style, font & size.',
       batch: isZh
-        ? '【批量多规则清洗】\n• 每行一条规则：正则 => 替换文本（# 注释，字面请写 \\=>）。\n• 点击「预演命中统计」可查看每一处具体命中与「原文 → 替换后」预览，点击条目可跳转定位；正式执行合并为单步 Ctrl+Z 撤销。'
+        ? '【批量多规则清洗】\n• 每行写一条规则，格式为 正则 => 替换文本（# 注释，字面请写 \\=>）。\n• 点击「预演命中数」可对照原文和替换结果，点击条目可跳转定位。执行后按 Ctrl+Z 可撤销整批操作。'
         : '[Batch Multi-Rule Clean]\n• One rule per line: regex => replacement (# comment, escape \\=>).\n• Dry-Run shows concrete hits & before -> after previews (click to jump); Run groups into one Ctrl+Z step.',
       annotate: isZh
         ? '【批量永久标注】\n• 对全部命中执行永久格式修改：加粗、红/蓝字、自选颜色永久高亮或批量插入批注（支持 Ctrl+Z 撤销）。'
         : '[Permanent Batch Annotations]\n• Permanently apply bold, red/blue color, chosen highlight color, or comments to all matches.'
     };
     body.textContent = map[topic] || map.mode;
+    helpOpener = opener;
+    document.querySelector('.app-shell').inert = true;
     modal.style.display = 'flex';
+    $('btnCloseHelp').focus();
+  }
+
+  function closeFeatureHelp() {
+    $('helpModal').style.display = 'none';
+    document.querySelector('.app-shell').inert = false;
+    if (helpOpener) helpOpener.focus();
+    helpOpener = null;
   }
 
   function updateHlColorSelectLabels() {
@@ -367,20 +378,18 @@
     $('btnNextMatch').title = isZh ? '下一处 (F3)' : 'Next match (F3)';
     $('btnDelProfile').title = isZh ? '删除方案' : 'Delete profile';
     $('lblBatchReport').textContent = i18n.t('batchReport');
-    // Localize untouched default batch profile & summary
-    if (state.batchProfiles.length > 0) {
-      var p0 = state.batchProfiles[0];
-      if (p0.name === '公文标点与空格规范' || p0.name === 'Punctuation & Spaces Cleanup') {
-        p0.name = i18n.t('batchDefaultName');
-        if (p0.rulesText.indexOf('合并连续空格') >= 0 || p0.rulesText.indexOf('Collapse repeated spaces') >= 0) {
-          p0.rulesText = i18n.t('batchDefaultRules');
-        }
-        renderBatchProfiles();
+    // Translate only an intact built-in profile. Rebuilding the select would discard the active draft.
+    var first = state.batchProfiles[0];
+    var other = window.EnhancedSearchI18n.DICT[isZh ? 'en-US' : 'zh-CN'];
+    if (first && first.name === other.batchDefaultName && first.rulesText === other.batchDefaultRules) {
+      var profiles = $('selBatchProfile');
+      if (profiles.selectedIndex === 0) {
+        if ($('txtProfileName').value === first.name) $('txtProfileName').value = i18n.t('batchDefaultName');
+        if ($('txtBatchRules').value === first.rulesText) $('txtBatchRules').value = i18n.t('batchDefaultRules');
       }
-    }
-    var bSum = $('batchSummary');
-    if (bSum && (bSum.textContent.indexOf('点击「预演命中统计」') >= 0 || bSum.textContent.indexOf('Click Dry-Run Count') >= 0)) {
-      bSum.textContent = i18n.t('batchDefaultSummary');
+      first.name = i18n.t('batchDefaultName');
+      first.rulesText = i18n.t('batchDefaultRules');
+      profiles.options[0].textContent = first.name;
     }
     var st = $('statusText');
     if (st && (st.textContent.indexOf('就绪') === 0 || st.textContent.indexOf('Ready') === 0)) {
@@ -601,6 +610,7 @@
     var current = cards[state.selectedMatchIndex] || cards[0];
     cards.forEach(function (card, index) {
       card.tabIndex = card === current ? 0 : -1;
+      card.setAttribute('aria-current', String(index === state.selectedMatchIndex));
       card.onkeydown = function (event) {
         if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
         var next;
@@ -660,6 +670,7 @@
     items.forEach(function (el) {
       var active = parseInt(el.getAttribute('data-idx'), 10) === idx;
       el.classList.toggle('selected', active);
+      el.setAttribute('aria-current', String(active));
       el.tabIndex = active ? 0 : -1;
       if (active && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
     });
@@ -955,10 +966,26 @@
     }
   }
 
+  function clearTempHighlights(fromShortcut) {
+    bridge.call('doc.clearTempHighlights', {}).then(function (r) {
+      state.hasTempHighlights = !!(r && r.remainingHighlights);
+      if (r && r.count > 0) setStatus(i18n.t('statusClearedHighlight'), 'ok');
+      else if (!fromShortcut) setStatus(i18n.t('statusNoHighlights'), 'ok');
+    }).catch(function (e) { setStatus(e.message, 'err'); });
+  }
+
   function bindEvents() {
     // Global Power-User Keyboard Shortcuts
     document.addEventListener('keydown', function (e) {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      var escape = e.key === 'Escape' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+      if (helpOpener) {
+        if (escape) {
+          e.preventDefault();
+          closeFeatureHelp();
+        }
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         document.querySelector('.tab-btn[data-tab="search"]').click();
@@ -976,8 +1003,8 @@
       } else if (e.key === 'F3') {
         e.preventDefault();
         stepMatch(e.shiftKey ? -1 : 1);
-      } else if (e.key === 'Escape' && state.hasTempHighlights) {
-        $('btnClearHighlight').click();
+      } else if (escape && state.hasTempHighlights && $('pane-search').classList.contains('active')) {
+        clearTempHighlights(true);
       }
     });
 
@@ -1032,7 +1059,7 @@
     document.querySelectorAll('.ctx-help-btn').forEach(function (hb) {
       hb.onclick = function (e) {
         if (e) e.stopPropagation();
-        showFeatureHelp(hb.getAttribute('data-help'));
+        showFeatureHelp(hb.getAttribute('data-help'), hb);
       };
     });
     if ($('btnJumpRegexRef')) $('btnJumpRegexRef').onclick = function () { document.querySelector('.tab-btn[data-tab="regexref"]').click(); };
@@ -1042,8 +1069,8 @@
     if ($('selHlColor')) $('selHlColor').onchange = function () {
       if ($('selAnnoHlColor')) $('selAnnoHlColor').value = this.value;
     };
-    if ($('btnCloseHelp')) $('btnCloseHelp').onclick = function () { $('helpModal').style.display = 'none'; };
-    if ($('helpModal')) $('helpModal').onclick = function (e) { if (e.target === $('helpModal')) $('helpModal').style.display = 'none'; };
+    if ($('btnCloseHelp')) $('btnCloseHelp').onclick = closeFeatureHelp;
+    if ($('helpModal')) $('helpModal').onclick = function (e) { if (e.target === $('helpModal')) closeFeatureHelp(); };
 
     $('btnSearch').onclick = executeSearch;
     $('btnPrevMatch').onclick = function () { stepMatch(-1); };
@@ -1079,12 +1106,7 @@
       }).catch(function (e) { setStatus(e.message, 'err'); });
     };
 
-    $('btnClearHighlight').onclick = function () {
-      bridge.call('doc.clearTempHighlights', {}).then(function (r) {
-        state.hasTempHighlights = !!(r && r.remainingHighlights);
-        setStatus(i18n.t('statusClearedHighlight'), 'ok');
-      }).catch(function (e) { setStatus(e.message, 'err'); });
-    };
+    $('btnClearHighlight').onclick = function () { clearTempHighlights(false); };
 
     $('btnReplaceOne').onclick = function () { executeReplace(true); };
     $('btnReplaceAll').onclick = function () { executeReplace(false); };

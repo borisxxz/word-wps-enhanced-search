@@ -16,7 +16,7 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 下图展示已发布界面。开发分支的 Windows 原生面板和 WPS JS 面板均已改用固定搜索操作栏，滚动筛选条件时仍能搜索、高亮和清除高亮。标签支持左右方向键切换。WPS JS 命中列表支持上下方向键、Home / End 移动焦点，按 Enter 或空格定位。
 
-开发者可在构建后用 `powershell -NoProfile -File tests/pane-layout-smoke.ps1` 验证原生面板。已安装 Microsoft Edge 和 Playwright 时，用 `node tests/taskpane-smoke.cjs` 在离线模拟文档上验证 WPS JS 面板。两项检查均无需启动 Office。
+开发者可在构建后用 `powershell -NoProfile -STA -File tests/pane-layout-smoke.ps1` 验证原生面板。脚本在 240、320、480、640 像素宽度之间切换，检查中英文按钮、焦点、空列表和带滚动条的结果列表。已安装 Microsoft Edge 和 Playwright 时，用 `node tests/taskpane-smoke.cjs` 在离线模拟文档上验证 WPS JS 面板。两项检查均无需启动 Office。
 
 | 搜索替换（正则 + 中文宏 + 7 色高亮） | 批量多规则清洗 & 具体命中预演 |
 | :---: | :---: |
@@ -111,7 +111,9 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 
 批量清洗期间切换文档会中止后续规则。前面已完成的替换会保留，必要时请切回原文档检查并撤销。WPS 无法显示确认框时会取消需要确认的批量修改。
 
-清除临时高亮只恢复当前文档的颜色。切换文档后可切回原文档再清除。关闭文档前请先清除临时高亮，已失效的范围在下次扫描或清除时会被丢弃。
+开发版切换中英文时会保留正在编辑的方案名、清洗规则和已完成的预演。两种语言的内置示例都把英文圆括号转换为全角圆括号。已有方案沿用保存的规则。
+
+在“搜索替换”页按 `Esc`，只恢复当前文档的临时高亮。下拉菜单或帮助框打开时，先按一次 `Esc` 关闭它。切窗后可回到原文档再清除。保存或关闭前请先清除临时高亮，关闭文档不会自动恢复原色。
 
 ### WPS JSAPI 高亮与标注验收（开发版）
 
@@ -119,23 +121,32 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 
 Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定位及替换行为。离线 Edge 测试还会加载 WPS JS 适配器，在深浅主题下核对键盘替换、Esc 恢复、取消清洗和中途切窗。
 
+在支持 `DocID` 的 WPS JSAPI 实机中，使用隔离的测试配置，只打开一份空白文档。在增强搜索任务窗格的开发者控制台载入 [live-wps-jsapi.js](tests/live-wps-jsapi.js)，再调用 `runWpsRangeSmoke()`。脚本会新建两份未保存的文档，核对批量切窗、旧结果、混色与跨文档恢复、跨段选区和六类页眉页脚。成功时返回五项结果。脚本只关闭自己创建的两份文档，不随加载项发布。
+
 ### Word / WPS 实机范围验收
 
 构建后，用 Windows PowerShell 5.1 单独运行 `tests/live-range-smoke.ps1`。脚本直接加载 `dist\win-com` 下的插件和 Rust 核心，无需安装或注册加载项。它会核对新建的隐藏宿主进程，在两个临时目录打开同名的合成文档，结束时关闭测试文档并删除临时文件。若无法确认新实例，脚本会停止。
 
 脚本搜索 `😀甲方+甲方。`，把第二个“甲方”改为“丙方”，再用旧结果替换。预期跳过第二处，保留第一处。其他检查覆盖同路径重新打开、混色保护、跨文档高亮恢复、跨段选区、首页和奇偶页的六种页眉页脚，以及批量切窗后保留首条规则且不写入第二份文档。
 
-Esc 通过 WinForms 查询框的按键消息测试。实际停靠面板的焦点与宿主快捷键仍需在加载项中检查。
+### Word 停靠面板验收
+
+在隔离的 Office 测试配置中，使用与 Word 位数相同的 Windows PowerShell 5.1 运行 [live-word-pane.ps1](tests/live-word-pane.ps1)。需要图形桌面及允许加载本地 COM 插件的 Word。脚本使用独立桌面和新进程，单独编译测试副本，隔离配置和日志。它临时写入当前用户下的随机 COM 标识和 Word 加载项键，关闭自动加载，只连接测试实例。正常退出和异常退出都执行清理。请让脚本自行结束。
+
+测试从功能区打开两个真实停靠面板，核对查询框自动聚焦与选区填入、回车搜索、查询框及结果列表的 Esc、下拉菜单收起和切窗后的高亮恢复。默认跟随系统主题及缩放。`-Theme Dark -ScalePercent 150` 等参数只替换测试副本的配色和 DPI 输入，不改系统设置。此脚本不验证安装器或 Windows 版 WPS 的 COM 加载策略。
 
 ### 运行测试
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/search-engine.test.js
+node tests/taskpane-smoke.cjs
 powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\pane-layout-smoke.ps1
 # 以下检查分别启动真实宿主
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp Word
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp WPS
-# 功能区与安装集成检查另需注册插件
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-word-pane.ps1
+# 以下两项安装集成检查依赖已注册的正式插件，请在独立测试环境执行
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word
 powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 ```

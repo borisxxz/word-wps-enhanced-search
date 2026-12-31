@@ -44,6 +44,46 @@ async function testWpsSwitch(browser, colorScheme) {
     await page.click('#btnSearch');
     await page.click('#btnHighlight');
     assert.deepEqual(await colors(), [7, 7]);
+    await page.click('#tab-batch');
+    await page.press('#txtBatchRules', 'Escape');
+    assert.deepEqual(await colors(), [7, 7], 'Esc outside search must not edit the document');
+    await page.click('#tab-search');
+    const help = page.locator('button[data-help="mode"]');
+    await help.click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'btnCloseHelp');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'helpBody');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.isVisible('#helpModal'), false);
+    assert.equal(await help.evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(await colors(), [7, 7], 'Closing help must preserve the highlights');
+    await page.press('#txtQuery', 'Shift+Escape');
+    assert.deepEqual(await colors(), [7, 7], 'Modified Esc is not the clear shortcut');
+    await page.locator('#txtQuery').evaluate(query => {
+      for (const options of [{ isComposing: true }, { repeat: true }, { cancelable: true }]) {
+        const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, ...options });
+        if (options.cancelable) event.preventDefault();
+        query.dispatchEvent(event);
+      }
+    });
+    assert.deepEqual(await colors(), [7, 7], 'IME, repeated or already handled Esc must not clear highlights');
+    await page.locator('.result-item').first().press('Escape');
+    assert.deepEqual(await colors(), [7, 3]);
+    assert.equal(await page.evaluate(() => document.activeElement.matches('.result-item')), true);
+    await page.click('#btnSearch');
+    const searchStatus = await page.textContent('#statusText');
+    await page.press('#txtQuery', 'Escape');
+    assert.equal(await page.textContent('#statusText'), searchStatus, 'No highlights in B, keep the current status');
+    await page.click('#btnClearHighlight');
+    assert.match(await page.textContent('#statusText'), /当前文档没有临时高亮/);
+    await page.click('#btnHighlight');
+    assert.deepEqual(await colors(), [7, 7]);
+    await page.press('#selHlColor', 'Alt+ArrowDown');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await colors(), [7, 7], 'Esc must dismiss an open color menu before clearing highlights');
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await colors(), [7, 3]);
+    await page.click('#btnHighlight');
     await page.click('#btnClearHighlight');
     assert.deepEqual(await colors(), [7, 3]);
     await activate(1);
@@ -89,6 +129,7 @@ async function testWpsSwitch(browser, colorScheme) {
       await page.waitForSelector('[aria-selected=true]');
       for (const lang of ['zh-CN','en-US']) {
         assert.equal(await page.locator('html').getAttribute('lang'),lang);
+        assert.match(await page.textContent('#batchSummary'),lang === 'zh-CN' ? /预演/ : /Dry-Run Count/);
         assert.equal(await page.evaluate(() => {
           const chip = document.querySelector('#regexCatChips [aria-pressed="true"]');
           const mode = document.querySelector('.mode-pill.active');
@@ -117,9 +158,17 @@ async function testWpsSwitch(browser, colorScheme) {
         await matches.first().press('ArrowDown');
         assert.equal(await page.locator('.result-item:focus').getAttribute('data-idx'),'1');
         assert.equal(await page.locator('.result-item[tabindex="0"]').count(),1);
+        assert.equal(await page.locator('.result-item[aria-current="true"]').getAttribute('data-idx'),'0');
+        await page.keyboard.press('Enter');
+        assert.equal(await page.locator('.result-item[aria-current="true"]').getAttribute('data-idx'),'1');
         await page.keyboard.press('Home');
         await page.keyboard.press('Enter');
         await page.waitForSelector('.result-item.selected');
+        await page.click('#btnHighlight');
+        await page.press('#txtQuery','Escape');
+        assert.match(await page.textContent('#statusText'), /已恢复原始高亮|Temporary highlights cleared/);
+        await page.click('#btnClearHighlight');
+        assert.match(await page.textContent('#statusText'), /当前文档没有临时高亮|No temporary highlights/);
         await page.keyboard.press('Control+h');
         assert.equal(await page.evaluate(()=>document.activeElement.id),'txtReplace');
         if(process.env.SEARCH_SCREENSHOTS) await page.screenshot({path:path.join(process.env.SEARCH_SCREENSHOTS,`search-${width}-${lang}.png`)});
@@ -134,8 +183,33 @@ async function testWpsSwitch(browser, colorScheme) {
         await page.click('#btnSearch');
         assert.equal(await matches.count(),0);
         assert.equal(await page.locator('#btnReplaceOne').isDisabled(),true);
-        if(lang==='zh-CN') await page.click('#btnLangToggle');
+        if (lang === 'zh-CN') {
+          await page.click('#tab-batch');
+          const rules = () => page.locator('#txtBatchRules').evaluate(el => el.value.split('\n').filter(line => !line.startsWith('#')));
+          const original = await rules();
+          await page.click('#btnLangToggle');
+          assert.deepEqual(await rules(), original, 'Translating the example must preserve its replacement expressions');
+          await page.click('#btnLangToggle');
+          await page.fill('#txtProfileName', 'Draft');
+          await page.fill('#txtBatchRules', '合 => 乙');
+          await page.click('#btnLangToggle');
+          assert.equal(await page.inputValue('#txtProfileName'), 'Draft');
+          assert.equal(await page.inputValue('#txtBatchRules'), '合 => 乙');
+          await page.click('#tab-search');
+        }
       }
+      await page.click('#tab-batch');
+      await page.click('#btnPreviewBatch');
+      await page.waitForSelector('#batchSummary .batch-preview-item');
+      const preview = await page.textContent('#batchSummary');
+      await page.click('#btnLangToggle');
+      assert.equal(await page.textContent('#batchSummary'), preview, 'Language switch must keep a completed preview');
+      await page.selectOption('#selBatchProfile', '0');
+      const editedRules = '# 合并连续空格\n合 => 乙';
+      await page.fill('#txtBatchRules', editedRules);
+      await page.click('#btnSaveProfile');
+      await page.click('#btnLangToggle');
+      assert.equal(await page.inputValue('#txtBatchRules'), editedRules, 'A built-in comment does not make a saved profile a default');
       assert.deepEqual(errors,[]);
       console.log('PASS', width, height, colorScheme);
       await page.close();

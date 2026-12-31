@@ -74,6 +74,7 @@
       }
     ];
 
+    var mockHighlightCount = 0;
     function invokeMock(method, params) {
       return new Promise(function (resolve) {
         if (method === 'doc.extractSegments') {
@@ -81,11 +82,14 @@
         } else if (method === 'doc.selectMatch') {
           resolve({ ok: true });
         } else if (method === 'doc.highlightMatches') {
-          resolve({ count: (params && params.matches ? params.matches.length : 0) });
+          mockHighlightCount = params && params.matches ? params.matches.length : 0;
+          resolve({ count: mockHighlightCount });
         } else if (method === 'doc.clearTempHighlights') {
-          resolve({ count: 0 });
+          resolve({ count: mockHighlightCount, remainingHighlights: 0 });
+          mockHighlightCount = 0;
         } else if (method === 'doc.replaceMatches') {
           var reps = (params && params.replacements) || [];
+          if (reps.length) mockHighlightCount = 0;
           for (var i = 0; i < reps.length; i++) {
             var r = reps[i];
             for (var j = 0; j < mockDoc.length; j++) {

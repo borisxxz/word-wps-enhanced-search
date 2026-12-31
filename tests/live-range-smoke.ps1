@@ -149,8 +149,6 @@ function Test-BodyAndHighlights {
     $clear = Invoke-Document clearTempHighlights
     Assert-RangeCheck ($clear['count'] -eq 1 -and $b.Range(2, 4).HighlightColorIndex -eq 3 -and
         $a.Range(2, 4).HighlightColorIndex -eq 7) 'Clearing B changed the highlight in A.'
-    Switch-TestDocument $a
-
     # Route WM_KEYDOWN through the query editor, without loading user profiles or sending desktop keys.
     $pane = [EnhancedSearchAddIn.SearchPaneControl]::new()
     try {
@@ -158,6 +156,8 @@ function Test-BodyAndHighlights {
         $pane.GetType().GetField('_adapter', $flags).SetValue($pane, $adapter)
         $editor = $pane.GetType().GetField('_txtQuery', $flags).GetValue($pane)
         $esc = [Windows.Forms.Message]::Create($editor.Handle, 0x100, [IntPtr]27, [IntPtr]0)
+        Assert-RangeCheck (!$editor.PreProcessMessage([ref]$esc) -and $a.Range(2, 4).HighlightColorIndex -eq 7) 'Esc was consumed in B with highlights only in A.'
+        Switch-TestDocument $a
         Assert-RangeCheck ($editor.PreProcessMessage([ref]$esc) -and $a.Range(2, 4).HighlightColorIndex -eq 4 -and
             $b.Range(2, 4).HighlightColorIndex -eq 3) 'Esc did not restore A independently.'
         Assert-RangeCheck (!$editor.PreProcessMessage([ref]$esc)) 'Esc still handled after both highlights were cleared.'

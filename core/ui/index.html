@@ -155,9 +155,9 @@
         </div>
 
         <div class="row search-actions">
-          <button class="btn btn-primary" style="flex:1.3;" id="btnSearch" data-i18n="btnSearch" title="Enter">搜索</button>
-          <button class="btn btn-sm" style="flex:1;" id="btnHighlight" data-i18n="btnHighlight">高亮全部</button>
-          <button class="btn btn-sm" style="flex:1;" id="btnClearHighlight" data-i18n="btnClearHighlight" title="Esc">清高亮</button>
+          <button class="btn btn-primary" id="btnSearch" data-i18n="btnSearch" title="Enter">搜索</button>
+          <button class="btn btn-sm" id="btnHighlight" data-i18n="btnHighlight">高亮全部</button>
+          <button class="btn btn-sm" id="btnClearHighlight" data-i18n="btnClearHighlight" title="Esc">清高亮</button>
         </div>
         <div class="results-pane">
           <div class="results-header">
@@ -202,7 +202,7 @@
             <input type="file" id="fileImportProfiles" accept=".json" style="display:none;" />
           </div>
           <div class="sub-hdr" id="lblBatchReport" data-i18n="batchReport">预演与执行报告</div>
-          <div id="batchSummary" class="report-box">点击「预演命中统计」可无损查看各规则命中数；执行清洗合并为单步 Ctrl+Z 撤销。</div>
+          <div id="batchSummary" class="report-box"><span data-i18n="batchDefaultSummary">点击「预演命中数」可查看每条规则的具体命中与替换前后对比。</span></div>
         </div>
       </section>
 
@@ -283,13 +283,13 @@
     </footer>
   </div>
 
-  <div class="help-modal" id="helpModal" style="display:none;" role="dialog" aria-modal="true">
+  <div class="help-modal" id="helpModal" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
     <div class="help-card">
       <div class="help-hdr">
-        <strong data-i18n="helpTitle">增强搜索速查指南</strong>
+        <strong id="helpTitle" data-i18n="helpTitle">增强搜索速查指南</strong>
         <button class="btn btn-xs" id="btnCloseHelp" data-i18n="helpClose">关闭</button>
       </div>
-      <pre class="help-body" id="helpBody"></pre>
+      <pre class="help-body" id="helpBody" tabindex="0"></pre>
     </div>
   </div>
 
