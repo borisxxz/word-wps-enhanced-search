@@ -13,6 +13,7 @@
     selectedMatchIndex: -1,
     totalSegments: 0,
     hasTempHighlights: false,
+    batchRun: null,
     savedPatterns: [],
     searchHistory: [],
     historyCursor: -1,
@@ -32,11 +33,30 @@
 
   function $(id) { return document.getElementById(id); }
 
-  function setStatus(text, kind, translationKey) {
+  var statusParams = null;
+  function setStatus(text, kind, translationKey, params) {
     var el = $('statusText');
+    statusParams = params || null;
     el.dataset.i18n = translationKey || 'statusReadyBar';
     el.textContent = text;
     el.className = kind === 'err' ? 'status-err' : (kind === 'ok' ? 'status-ok' : '');
+  }
+
+  function setEditCounts(count, skipped, annotation) {
+    var params = { n: count, skipped: skipped };
+    var key = annotation ? (skipped ? 'statusAnnotationSkipped' : 'statusAnnotated')
+      : (skipped ? 'statusReplaceSkipped' : 'statusDoneReplace');
+    setStatus(i18n.t(key, params), skipped ? 'err' : 'ok', key, params);
+  }
+
+  function renderBatchRun() {
+    if (!state.batchRun) return;
+    var isZh = i18n.getLang() === 'zh-CN';
+    $('batchSummary').textContent = state.batchRun.map(function (row, index) {
+      var counts = row ? i18n.t(row.skipped ? 'statusReplaceSkipped' : 'statusDoneReplace', row)
+        : (isZh ? '已禁用' : 'Disabled');
+      return '#' + (index + 1) + ' ' + counts + (row ? ' · ' + row.query : '');
+    }).join('\n');
   }
 
   function reportEditError(error) {
@@ -48,9 +68,14 @@
 
   function confirmChanges(message) {
     try {
-      if (typeof window.confirm === 'function') return window.confirm(message) === true;
+      if (typeof window.confirm === 'function') {
+        // WPS Writer on Linux returns 1 for OK and 0 for Cancel or Esc.
+        var choice = window.confirm(message);
+        if (typeof choice === 'boolean') return choice;
+        if (bridge.hostType === 'wps-js' && (choice === 1 || choice === 0)) return choice === 1;
+      }
     } catch (err) { /* Some host versions disable modal dialogs. */ }
-    setStatus(i18n.getLang() === 'zh-CN' ? '无法显示确认对话框，已取消批量修改' : 'Confirmation unavailable. Batch changes cancelled.', 'err');
+    setStatus(i18n.getLang() === 'zh-CN' ? '无法确认，已取消操作' : 'Confirmation unavailable. Action cancelled.', 'err');
     return false;
   }
 
@@ -252,8 +277,8 @@
         ? '【批量多规则清洗】\n• 每行写一条规则，格式为 正则 => 替换文本（# 注释，字面请写 \\=>）。\n• 点击「预演命中数」可对照原文和替换结果，点击条目可跳转定位。执行后按 Ctrl+Z 可撤销整批操作。'
         : '[Batch Multi-Rule Clean]\n• One rule per line: regex => replacement (# comment, escape \\=>).\n• Dry-Run shows concrete hits & before -> after previews (click to jump); Run groups into one Ctrl+Z step.',
       annotate: isZh
-        ? '【批量永久标注】\n• 对全部命中执行永久格式修改：加粗、红/蓝字、自选颜色永久高亮或批量插入批注（支持 Ctrl+Z 撤销）。'
-        : '[Permanent Batch Annotations]\n• Permanently apply bold, red/blue color, chosen highlight color, or comments to all matches.'
+        ? '【批量永久标注】\n• 对全部命中加粗、修改字体颜色、永久高亮或插入批注。\n• 永久高亮会先清除当前文档的临时高亮。若未完全恢复，请回到搜索页重试清除。'
+        : '[Permanent Batch Annotations]\n• Apply bold, font color, permanent highlights or comments to all matches.\n• Permanent highlighting first clears temporary marks in this document. If any remain, retry Clear on the Search tab.'
     };
     body.textContent = map[topic] || map.mode;
     helpOpener = opener;
@@ -355,10 +380,11 @@
     var isZh = i18n.getLang() === 'zh-CN';
     document.querySelectorAll('[data-i18n]').forEach(function (el) {
       var key = el.getAttribute('data-i18n');
-      var tr = i18n.t(key);
+      var tr = i18n.t(key, el.id === 'statusText' ? statusParams : null);
       if (tr && tr !== key) el.textContent = tr;
     });
     document.documentElement.lang = i18n.getLang();
+    renderBatchRun();
     $('queryLabel').textContent = isZh ? '查找表达式' : 'Find';
     $('replaceLabel').textContent = isZh ? '替换为' : 'Replace with';
     $('btnLangToggle').textContent = isZh ? 'EN' : '中文';
@@ -766,7 +792,7 @@
         state.hasTempHighlights = !!(res && res.remainingHighlights);
         var replaced = (res && res.count) || 0;
         if (replaced === 0) {
-          setStatus(isZh ? '该处文本已被外部修改，跳过替换，请重新搜索' : 'Match changed externally; please re-search', 'err');
+          setStatus(i18n.t('statusSkipMatch'), 'err', 'statusSkipMatch');
           return;
         }
         // In-place delta-offset update + auto-advance to NEXT match!
@@ -805,8 +831,8 @@
       state.hasTempHighlights = !!(res && res.remainingHighlights);
       if (res && res.skipped) {
         resetResults();
-        setStatus(isZh ? '已替换 ' + res.count + ' 处，跳过 ' + res.skipped + ' 处，请重新搜索'
-          : 'Replaced ' + res.count + ', skipped ' + res.skipped + '. Search again.', 'err');
+        var counts = { n: res.count, skipped: res.skipped };
+        setStatus(i18n.t('statusReplaceRescan', counts), 'err', 'statusReplaceRescan', counts);
         return;
       }
       setStatus(i18n.t('statusDoneReplace', { n: (res && res.count) || 0 }), 'ok');
@@ -1225,7 +1251,7 @@
       var isZh = i18n.getLang() === 'zh-CN';
       var idx = parseInt($('selBatchProfile').value, 10);
       if (idx >= 0 && state.batchProfiles.length > 1) {
-        if (typeof window.confirm === 'function' && !window.confirm(isZh ? '确认删除该清洗方案？' : 'Delete this batch profile?')) return;
+        if (!confirmChanges(isZh ? '确认删除该清洗方案？' : 'Delete this batch profile?')) return;
         state.batchProfiles.splice(idx, 1);
         persistStorage('batchProfiles');
         renderBatchProfiles();
@@ -1237,6 +1263,7 @@
       var rules = Replacer.parseBatchRulesText($('txtBatchRules').value);
       bridge.call('doc.extractSegments', getScopeOptions(true)).then(function (resp) {
         var preview = Engine.previewBatchRules((resp && resp.segments) || [], rules);
+        state.batchRun = null;
         var box = $('batchSummary');
         box.innerHTML = '';
         var total = 0;
@@ -1294,24 +1321,28 @@
       resetResults();
       var rules = Replacer.parseBatchRulesText($('txtBatchRules').value);
       var totalReplaced = 0;
-      var lines = [];
+      var totalSkipped = 0;
+      var rows = [];
       var scope = getScopeOptions(true);
       var started = false;
       var chain = bridge.call('doc.beginUndoGroup', { label: '增强搜索批量清洗' }).then(function () { started = true; });
       rules.forEach(function (rule, idx) {
         chain = chain.then(function () {
-          if (rule.enabled === false) { lines.push('#' + (idx + 1) + ' [已禁用]'); return; }
+          if (rule.enabled === false) { rows.push(null); return; }
           return bridge.call('doc.extractSegments', scope).then(function (resp) {
             var res = Engine.runSearch((resp && resp.segments) || [], {
               mode: rule.mode || 'regex', query: rule.query, ignoreCase: !!rule.ignoreCase, multiline: true
             });
-            if (!res.matches.length) { lines.push('#' + (idx + 1) + ' 0 处'); return; }
+            var row = { n: 0, skipped: 0, query: rule.query };
+            rows.push(row);
+            if (!res.matches.length) return;
             var plan = Engine.buildReplacePlan(res.matches, rule.replace || '');
             return bridge.call('doc.replaceMatches', { replacements: plan, undoLabel: '批量清洗 #' + (idx + 1) }).then(function (r) {
               state.hasTempHighlights = !!(r && r.remainingHighlights);
-              var c = (r && r.count) || 0;
-              totalReplaced += c;
-              lines.push('#' + (idx + 1) + ' [' + rule.query + '] → ' + c + ' 处');
+              row.n = (r && r.count) || 0;
+              row.skipped = (r && r.skipped) || 0;
+              totalReplaced += row.n;
+              totalSkipped += row.skipped;
             });
           });
         });
@@ -1322,8 +1353,9 @@
         if (!started) throw err;
         return bridge.call('doc.endUndoGroup', {}).catch(function () {}).then(function () { throw err; });
       }).then(function () {
-        $('batchSummary').textContent = lines.join('\n');
-        setStatus(i18n.t('statusDoneReplace', { n: totalReplaced }), 'ok');
+        state.batchRun = rows;
+        renderBatchRun();
+        setEditCounts(totalReplaced, totalSkipped, false);
       }).catch(reportEditError);
     };
     $('btnExportProfiles').onclick = function () {
@@ -1383,9 +1415,9 @@
         if (!confirmChanges(isZh ? ('确认为全部 ' + state.matches.length + ' 处命中执行批量标注？') : ('Annotate all ' + state.matches.length + ' match(es)?'))) return;
       }
       bridge.call('doc.annotateMatches', { matches: state.matches, action: action }).then(function (r) {
-        var c = (r && r.count) || 0;
-        setStatus(isZh ? ('已标注 ' + c + ' 处') : ('Annotated ' + c + ' match(es)'), 'ok');
-      }).catch(function (e) { setStatus(e.message, 'err'); });
+        if (r && r.remainingHighlights != null) state.hasTempHighlights = r.remainingHighlights > 0;
+        setEditCounts((r && r.count) || 0, (r && r.skipped) || 0, true);
+      }).catch(reportEditError);
     }
     $('btnAnnoBold').onclick = function () { runAnnotate({ type: 'bold' }); };
     $('btnAnnoRed').onclick = function () { runAnnotate({ type: 'color', color: '#DC2626' }); };

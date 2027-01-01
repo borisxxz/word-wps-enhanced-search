@@ -1,6 +1,9 @@
 // Optional developer-console test for an isolated WPS JSAPI task pane. Never bundled by build.ps1.
-// Open a single disposable document, load the task pane and call runWpsRangeSmoke().
-function runWpsRangeSmoke() {
+// Open a single disposable document in an isolated WPS profile and run each suite separately.
+function runWpsRangeSmoke() { return runWpsDocumentSmoke(false); }
+function runWpsHighlightSmoke() { return runWpsDocumentSmoke(true); }
+
+function runWpsDocumentSmoke(testHighlights) {
   'use strict';
   const app = window.wps.WpsApplication();
   const engine = window.EnhancedSearchEngine;
@@ -36,11 +39,11 @@ function runWpsRangeSmoke() {
       'A window other than the expected fixture is active');
     return window.WpsSearchHost.invoke('doc.' + method, params);
   }
-  function scan(scope = {}) {
+  function scan(scope = {}, query = '甲方') {
     const { segments } = rpc('extractSegments', {
       tables: false, headersFooters: false, textBoxes: false, footnotes: false, ...scope
     });
-    return engine.runSearch(segments, { mode: 'regex', query: '甲方' }).matches;
+    return engine.runSearch(segments, { mode: 'regex', query }).matches;
   }
   function replace(matches, text, count, skipped = 0) {
     const result = rpc('replaceMatches', { replacements: engine.buildReplacePlan(matches, text) });
@@ -75,9 +78,119 @@ function runWpsRangeSmoke() {
     check(mark(matches) === valid.length && valid.every(r => r.HighlightColorIndex === 7) && unchanged(), 'Highlight escaped the scope');
     check(clear() === valid.length && valid.every(r => r.HighlightColorIndex === 4) && unchanged(), 'Wrong color after clear');
   }
-  try {
-    const a = add();
-    const b = add();
+  function checkHighlights(a, b) {
+    const annotate = matches => rpc('annotateMatches', { matches, action: { type: 'highlight', color: 'red' } });
+    activate(b);
+    b.Range(2, 4).HighlightColorIndex = 3;
+    check(mark([scan()[0]]) === 1, 'Could not mark B');
+    activate(a);
+    a.Content.Text = 'AAxxAA';
+    const cc = a.ContentControls.Add(0, a.Range(0, 2));
+    try {
+      const one = cc.Range, two = a.Range(a.Content.End - 3, a.Content.End - 1);
+      const body = a.Content.Text;
+      check(one.Text === 'AA' && two.Text === 'AA', 'Invalid content control fixture');
+      const prepare = () => {
+        one.HighlightColorIndex = 3;
+        two.HighlightColorIndex = 4;
+        const hits = scan({}, 'AA');
+        check(hits.length === 2, 'Expected two hits around a content control');
+        return hits;
+      };
+      const markBoth = hits => check(mark(hits) === 2 && one.HighlightColorIndex === 7 &&
+        two.HighlightColorIndex === 7, 'Expected two temporary highlights');
+
+      let hits = prepare();
+      markBoth(hits);
+      const result = annotate(hits);
+      check(result.count === 2 && !result.skipped && clear() === 0 &&
+        one.HighlightColorIndex === 6 && two.HighlightColorIndex === 6, 'Clear undid a permanent color');
+      check(b.Range(2, 4).HighlightColorIndex === 7, 'Permanent highlight in A affected B');
+      passed.push('permanent color survives clear');
+
+      for (const permanent of [false, true]) {
+        hits = prepare();
+        cc.LockContents = true;
+        try {
+          const r = permanent ? annotate(hits) : { count: mark(hits) };
+          const applied = two.HighlightColorIndex === (permanent ? 6 : 7) ? 1 : 0;
+          check(one.HighlightColorIndex === 3 && applied === 1 &&
+            r.count === applied && (!permanent || r.skipped === 2 - applied), 'Counted a rolled-back color');
+          check(clear() === (permanent ? 0 : 1) && one.HighlightColorIndex === 3 &&
+            two.HighlightColorIndex === (permanent ? 6 : 4), 'Unexpected restore after locked write');
+        } finally { cc.LockContents = false; }
+      }
+      passed.push('locked hit and neighboring color counts');
+
+      for (const mode of ['clear', 'repeat', 'permanent', 'replace', 'batch', 'protected']) {
+        hits = prepare();
+        markBoth(hits);
+        if (mode === 'protected') a.Protect(3, false, '');
+        else cc.LockContents = true;
+        try {
+          if (mode === 'batch') rpc('beginUndoGroup');
+          let blocked = false;
+          try {
+            if (mode === 'repeat') mark(hits);
+            else if (mode === 'permanent') annotate(hits);
+            else if (mode === 'replace' || mode === 'batch') replace([hits[1]], 'ZZ', 1);
+            else clear();
+          } catch (e) {
+            if (mode === 'protected' ? !/protected against editing/.test(e.message) : e.name !== 'HighlightRestoreError') throw e;
+            blocked = true;
+          } finally { if (mode === 'batch') rpc('endUndoGroup'); }
+          check(blocked && one.HighlightColorIndex === 7 && [4, 7].includes(two.HighlightColorIndex) &&
+            a.Content.Text === body, 'Failed to stop ' + mode);
+        } finally {
+          if (mode === 'protected') a.Unprotect('');
+          else cc.LockContents = false;
+        }
+        const restored = two.HighlightColorIndex === 4;
+        if (restored) two.HighlightColorIndex = 6;
+        check(clear() === (restored ? 1 : 2) && clear() === 0 && one.HighlightColorIndex === 3 &&
+          two.HighlightColorIndex === (restored ? 6 : 4) && a.Content.Text === body, 'Bad retry after ' + mode);
+        passed.push(mode + ' retry');
+      }
+
+      // Only the second hit is highlighted. A failed write to the first
+      // must neither cancel earlier rules nor resurrect the temporary color.
+      hits = prepare();
+      check(mark([hits[1]]) === 1, 'Could not mark the editable hit');
+      const second = () => a.Range(a.Content.End - 3, a.Content.End - 1);
+      cc.LockContents = true;
+      try {
+        rpc('beginUndoGroup', { label: 'Enhanced Search undo test' });
+        try {
+          replace(scan({}, 'AA'), 'BB', 1, 1);
+          replace(scan({}, 'BB'), 'CC', 1);
+          replace(scan({}, 'AA'), 'ZZ', 0, 1);
+        } finally { rpc('endUndoGroup'); }
+        check(a.Content.Text === 'AAxxCC\r' && cc.Range.HighlightColorIndex === 3 &&
+          second().HighlightColorIndex === 4 && clear() === 0, 'A locked hit canceled a previous rule');
+        check(id(app.ActiveDocument) === currentId && id(a) === currentId && !a.Path, 'Fixture lost before undo');
+        a.Undo(1);
+        check(a.Content.Text === body && cc.Range.HighlightColorIndex === 3 &&
+          second().HighlightColorIndex === 4, 'One undo should restore text without temporary color');
+        passed.push('locked hit, two edits and one undo');
+
+        const both = scan({}, 'AA');
+        for (const type of ['bold', 'color', 'comment']) {
+          const action = { type, color: '#DC2626', comment: 'Sample' };
+          const r = rpc('annotateMatches', { matches: both, action });
+          check(r.count === 1 && r.skipped === 1, 'Expected one editable hit for ' + type);
+          if (type === 'bold') check(second().Font.Bold && !cc.Range.Font.Bold, 'Wrong bold range');
+          if (type === 'color') check(second().Font.Color === 2500316 && cc.Range.Font.Color !== 2500316, 'Wrong text color');
+          if (type === 'comment') check(a.Comments.Count === 1 && a.Comments.Item(1).Scope.Text === 'AA', 'Missing comment');
+        }
+        passed.push('locked hit with bold, text color and comment');
+      } finally { cc.LockContents = false; }
+    } finally { cc.Delete(false); }
+    activate(b);
+    check(b.Range(2, 4).HighlightColorIndex === 7 && clear() === 1 && b.Range(2, 4).HighlightColorIndex === 3,
+      'Could not restore B independently');
+    passed.push('independent document restore');
+  }
+  function checkRanges(a, b) {
     const before = b.Content.Text;
     const saved = b.Saved;
     activate(a);
@@ -171,6 +284,12 @@ function runWpsRangeSmoke() {
     at(scan()[0], a.Range(2, 4));
     check(a.Content.Text === body + '\r', 'Header/footer action changed body text');
     passed.push('six headers and footers');
+  }
+  try {
+    const a = add();
+    const b = add();
+    if (testHighlights) checkHighlights(a, b);
+    else checkRanges(a, b);
   } finally {
     // Only close the two fixture documents, and only if they still have their original identities.
     const errors = [];

@@ -5,6 +5,9 @@ module.exports = function installSyntheticWps(extraStoryLength = 0) {
   function makeDocument(name, origin = 0) {
     const doc = { Name: name, text: '😀甲方+甲方。\r', selected: [], writes: [] };
     const colors = new Map();
+    const lockedControl = { LockContents: true };
+    const controls = included => ({ Count: included ? 1 : 0, Item: () => included ? lockedControl : null });
+    Object.defineProperty(doc, 'ContentControls', { get: () => controls(doc.locked != null) });
     const visibleStart = origin + extraStoryLength;
     function range(start = origin, end = visibleStart + doc.text.length) {
       return {
@@ -15,6 +18,8 @@ module.exports = function installSyntheticWps(extraStoryLength = 0) {
         },
         End: end,
         get StoryType() { return doc.storyType || 1; },
+        get ParentContentControl() { return this.Start === doc.locked ? lockedControl : null; },
+        get ContentControls() { return controls(this.Start < doc.locked && this.End > doc.locked); },
         get HighlightColorIndex() {
           const color = colors.get(this.Start) ?? 3;
           for (let i = this.Start + 1; i < this.End; i++) if ((colors.get(i) ?? 3) !== color) return 9999999;

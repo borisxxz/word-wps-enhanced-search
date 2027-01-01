@@ -285,6 +285,8 @@ namespace EnhancedSearchAddIn
         private Label _lblTitle, _lblStatus;
         private bool _showReadyHint = true;
         private bool _showRestoreHint;
+        private int _editCount = -1, _editSkipped;
+        private bool _editAnnotation;
         private Button _btnLang, _btnOpenLog;
         private Button[] _navBtns;
         private Panel[] _navIndicators;
@@ -763,9 +765,11 @@ namespace EnhancedSearchAddIn
                     title = _isZh ? "功能指南 — 提取与永久标注" : "Guide — Extract & Permanent Tag";
                     body = _isZh
                         ? "• 自动汇总「搜索替换」页的全部命中项，支持一键去重、附带位置与页码、复制或导出 TXT/CSV。\r\n" +
-                          "• 底部标注按钮会对全部命中执行永久格式修改（批量加粗、红/蓝字、自选颜色永久高亮或批量插入 Word/WPS 批注），均支持单步 Ctrl+Z 撤销。"
+                          "• 可对全部命中加粗、修改字体颜色、永久高亮或插入批注。\r\n" +
+                          "• 永久高亮会先清除当前文档的临时高亮。若未完全恢复，请回到搜索页重试清除。"
                         : "• Summarizes all current search matches for deduplication, copy, or TXT/CSV export.\r\n" +
-                          "• Bottom annotation controls permanently apply Bold, Red/Blue font, chosen Highlight color, or Word/WPS Comments to all matches (single-step Ctrl+Z undo supported).";
+                          "• Apply bold, font color, permanent highlights or comments to all matches.\r\n" +
+                          "• Permanent highlighting first clears temporary marks in this document. If any remain, retry Clear on the Search tab.";
                     break;
             }
 
@@ -985,8 +989,41 @@ namespace EnhancedSearchAddIn
             _toolTip.SetToolTip(label, fits ? null : full);
         }
 
-        private void UpdateStatusHint()
+        private int DefaultStatusHeight { get { return Math.Max(S(30), _lineH + S(10)); } }
+
+        private void FitEditHeight(string brief)
         {
+            var bar = _lblStatus.Parent;
+            if (bar == null || _lblStatus.ClientSize.Width <= 0) return;
+            int height = DefaultStatusHeight;
+            if (brief != null)
+            {
+                var bounds = new Size(Math.Max(S(88), _lblStatus.ClientSize.Width), int.MaxValue);
+                int needed = TextRenderer.MeasureText(brief, _lblStatus.Font, bounds,
+                    TextFormatFlags.NoPrefix | TextFormatFlags.WordBreak).Height;
+                height = Math.Max(height, needed + bar.Padding.Vertical + _lblStatus.Margin.Vertical);
+            }
+            if (bar.Height != height) bar.Height = height;
+        }
+
+        private void UpdateStatusHint(bool resizeBar = true)
+        {
+            if (_editCount >= 0)
+            {
+                string verb = _isZh ? (_editAnnotation ? "标注" : "替换") : (_editAnnotation ? "Annotated" : "Replaced");
+                string full = _isZh ? "已" + verb + " " + _editCount + " 处" : verb + " " + _editCount;
+                string brief = _isZh ? verb + " " + _editCount : _editCount + " done";
+                if (_editSkipped > 0)
+                {
+                    full += _isZh ? "，跳过 " + _editSkipped + " 处" : ", skipped " + _editSkipped;
+                    brief += _isZh ? " 跳过 " + _editSkipped : ", " + _editSkipped + " skipped";
+                    if (!_editAnnotation && _editCount == 0)
+                        full += _isZh ? "。请检查原文和锁定状态后重新搜索。" : ". Check for changes or locks and search again.";
+                }
+                if (resizeBar) FitEditHeight(brief);
+                FitHint(_lblStatus, full, brief);
+                return;
+            }
             if (_showRestoreHint)
             {
                 FitHint(_lblStatus, _isZh ? "高亮未完全恢复，请重试清除" : "Some highlights remain. Retry Clear.",
@@ -1247,11 +1284,10 @@ namespace EnhancedSearchAddIn
             }
 
             // Bottom Status Bar
-            int statusH = Math.Max(S(30), _lineH + S(10));
             var statusBar = new TableLayoutPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = statusH,
+                Height = DefaultStatusHeight,
                 ColumnCount = 3,
                 BackColor = ColCard,
                 Padding = SP(10, 2, 8, 2)
@@ -1271,10 +1307,14 @@ namespace EnhancedSearchAddIn
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft
             };
-            _lblStatus.SizeChanged += (s, e) => UpdateStatusHint();
+            // A height change inside the table's own layout can leave the
+            // label one layout pass behind its parent. Only fit text here.
+            _lblStatus.SizeChanged += (s, e) => UpdateStatusHint(false);
             _btnOpenLog = MakeBtn("日志", "link", 22);
             _btnOpenLog.Dock = DockStyle.None;
             _btnOpenLog.AutoSize = true;
+            _btnOpenLog.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            _btnOpenLog.MinimumSize = new Size(S(40), S(24));
             _btnOpenLog.Margin = Padding.Empty;
             _btnOpenLog.Anchor = AnchorStyles.Right;
             _btnOpenLog.Click += (s, e) => DiagLog.OpenLogFolder();
@@ -1302,7 +1342,7 @@ namespace EnhancedSearchAddIn
             // Use the status row for the language switch when the title would displace the first hit.
             SizeChanged += (s, e) =>
             {
-                bool compact = ClientSize.Height < hdrH + navH + statusH + _pages[0].AutoScrollMinSize.Height;
+                bool compact = ClientSize.Height < hdrH + navH + DefaultStatusHeight + _pages[0].AutoScrollMinSize.Height;
                 if (compact == (_btnLang.Parent == statusBar)) return;
                 bool focused = _btnLang.Focused;
                 SuspendLayout();
@@ -1315,6 +1355,7 @@ namespace EnhancedSearchAddIn
                 finally { ResumeLayout(true); }
                 if (focused) _btnLang.Focus();
             };
+            SizeChanged += (s, e) => { if (_editCount >= 0) UpdateStatusHint(); };
         }
 
         // Changing several labels or showing a group can otherwise remeasure every
@@ -3399,9 +3440,7 @@ namespace EnhancedSearchAddIn
                     int skipped = r != null && r.ContainsKey("skipped") ? Convert.ToInt32(r["skipped"]) : 0;
                     if (replaced == 0)
                     {
-                        SetStatus(_isZh
-                            ? ("该处文本已被外部修改，跳过替换（" + skipped + " 处），请重新搜索")
-                            : ("Skipped modified match (" + skipped + "); please re-search"), true);
+                        SetEditStatus(0, skipped, false);
                         return;
                     }
 
@@ -3461,9 +3500,7 @@ namespace EnhancedSearchAddIn
                 int cAll = resAll != null && resAll.ContainsKey("count") ? Convert.ToInt32(resAll["count"]) : 0;
                 int sAll = resAll != null && resAll.ContainsKey("skipped") ? Convert.ToInt32(resAll["skipped"]) : 0;
                 RunSearch();
-                SetStatus(_isZh
-                    ? string.Format("已完成 {0} 处替换{1}", cAll, sAll > 0 ? ("（跳过已变动 " + sAll + " 处）") : "")
-                    : string.Format("Replaced {0} match(es){1}", cAll, sAll > 0 ? (" (" + sAll + " skipped)") : ""));
+                SetEditStatus(cAll, sAll, false);
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }
@@ -3558,7 +3595,7 @@ namespace EnhancedSearchAddIn
             try
             {
                 var rules = RustCoreBridge.Invoke("parse_batch_rules", new Dictionary<string, object> { { "text", _txtBatchRules.Text } }) as IEnumerable;
-                int total = 0;
+                int total = 0, totalSkipped = 0;
                 var runParts = new List<string>();
 
                 var scope = BuildScopeParams(true);
@@ -3604,12 +3641,16 @@ namespace EnhancedSearchAddIn
                             var plan = RustCoreBridge.Invoke("build_replace_plan", new Dictionary<string, object> { { "matches", mList }, { "template", rule["replace"] } });
                             var r = _adapter.HandleRpc("doc.replaceMatches", new Dictionary<string, object> { { "replacements", plan }, { "undoLabel", "Batch #" + idx } }) as Dictionary<string, object>;
                             int c = Convert.ToInt32(r["count"]);
+                            int skipped = Convert.ToInt32(r["skipped"]);
                             total += c;
-                            runParts.Add("#" + idx + ": " + c);
+                            totalSkipped += skipped;
+                            string skipText = skipped == 0 ? "" : (_isZh ? "跳过 " : "Skipped ") + skipped;
+                            runParts.Add("#" + idx + ": " + c + (skipped > 0 ? " " + skipText : ""));
                             _batchPreviewItems.Add(new Dictionary<string, object>());
                             var lvi = new ListViewItem("#" + idx);
                             lvi.SubItems.Add(_isZh ? (c + " 处") : (c + "x"));
-                            lvi.SubItems.Add(string.Format("{0}  →  {1}", rule["query"], string.IsNullOrEmpty(Convert.ToString(rule["replace"])) ? (_isZh ? "(删除)" : "(delete)") : rule["replace"]));
+                            lvi.SubItems.Add((skipped > 0 ? skipText + " · " : "") +
+                                string.Format("{0}  →  {1}", rule["query"], string.IsNullOrEmpty(Convert.ToString(rule["replace"])) ? (_isZh ? "(删除)" : "(delete)") : rule["replace"]));
                             _lvBatchPreview.Items.Add(lvi);
                         }
                     }
@@ -3623,11 +3664,12 @@ namespace EnhancedSearchAddIn
                 _batchSummaryIsDefault = false;
                 _lblBatchEmpty.Visible = _lvBatchPreview.Items.Count == 0;
                 if (_lvBatchPreview.Items.Count == 0) UpdateBatchHint();
-                _lblBatchSummaryLine.ForeColor = ColNewPillText;
-                _lblBatchSummaryLine.Text = _isZh
-                    ? string.Format("✓ 清洗完成：共替换 {0} 处（{1}）· Ctrl+Z 可一键撤回", total, string.Join(" · ", runParts.ToArray()))
-                    : string.Format("✓ Done: {0} replaced ({1}) · Single Ctrl+Z undo", total, string.Join(" · ", runParts.ToArray()));
-                SetStatus(_isZh ? ("批量清洗完成，共替换 " + total + " 处（Ctrl+Z 可一键撤回）") : ("Batch clean done: " + total + " replaced"));
+                _lblBatchSummaryLine.ForeColor = totalSkipped > 0 ? ColDanger : ColNewPillText;
+                string summary = _isZh ? "已替换 " + total + " 处" : "Replaced " + total;
+                if (totalSkipped > 0) summary += _isZh ? "，跳过 " + totalSkipped + " 处" : ", skipped " + totalSkipped;
+                if (total > 0) summary += _isZh ? " · Ctrl+Z 撤销" : " · Ctrl+Z to undo";
+                _lblBatchSummaryLine.Text = summary + " (" + string.Join(" · ", runParts.ToArray()) + ")";
+                SetEditStatus(total, totalSkipped, false);
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }
@@ -3714,9 +3756,7 @@ namespace EnhancedSearchAddIn
                 var r = _adapter.HandleRpc("doc.annotateMatches", new Dictionary<string, object> { { "matches", _matches }, { "action", act } }) as Dictionary<string, object>;
                 int c = r != null && r.ContainsKey("count") ? Convert.ToInt32(r["count"]) : 0;
                 int sk = r != null && r.ContainsKey("skipped") ? Convert.ToInt32(r["skipped"]) : 0;
-                SetStatus(_isZh
-                    ? string.Format("已批量标注 {0} 处{1}", c, sk > 0 ? ("（跳过 " + sk + " 处非正文项）") : "")
-                    : string.Format("Annotated {0} match(es){1}", c, sk > 0 ? (" (" + sk + " skipped)") : ""));
+                SetEditStatus(c, sk, true);
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
         }
@@ -4140,7 +4180,7 @@ namespace EnhancedSearchAddIn
             { " 复制命中文本", " Copy Matches" }, { " 导出 TXT", " Export TXT" }, { " 导出 CSV", " Export CSV" },
             { "命中提取预览", "Extract Preview" },
             { "对全部命中项批量永久标注", "Permanent Batch Annotations" },
-            { "批量加粗", "Bold All" }, { "字体标红", "Red Text" }, { "字体标蓝", "Blue Text" }, { "永久高亮", "Highlight All" },
+            { "批量加粗", "Bold All" }, { "字体标红", "Red Text" }, { "字体标蓝", "Blue Text" }, { "永久高亮", "Permanent highlight" },
             { "批量加批注", "Add Comments" },
             { "正则表达式完整速查表（双击任一行即可直接插入查找框/替换框）", "Complete Regex Reference (Double-click any row to insert)" },
             { "插入到查找框", "Insert to Query" }, { "插入到替换框", "Insert to Replace" },
@@ -4245,9 +4285,22 @@ namespace EnhancedSearchAddIn
             if (userInitiated) PersistData();
         }
 
+        private void SetEditStatus(int count, int skipped, bool annotation)
+        {
+            _showReadyHint = _showRestoreHint = false;
+            _editCount = count;
+            _editSkipped = skipped;
+            _editAnnotation = annotation;
+            UpdateStatusHint();
+            _lblStatus.ForeColor = skipped > 0 ? ColDanger : ColAccent;
+        }
+
         private void SetStatus(string msg, bool isErr = false)
         {
-            bool hadHint = _showReadyHint || _showRestoreHint;
+            bool wasEdit = _editCount >= 0;
+            bool hadHint = _showReadyHint || _showRestoreHint || wasEdit;
+            _editCount = -1;
+            if (wasEdit) FitEditHeight(null);
             _showReadyHint = false;
             _showRestoreHint = isErr && msg == WordSearchAdapter.RestorePending;
             if (_showRestoreHint) UpdateStatusHint();

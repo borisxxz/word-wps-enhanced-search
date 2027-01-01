@@ -114,7 +114,7 @@ function Assert-Hint([string]$field, [string]$pattern) {
         [Windows.Forms.TextFormatFlags]'NoPrefix,WordBreak')
     if (!$label.Visible -or $label.Text -notmatch $pattern -or $needed.Width -gt $label.ClientSize.Width -or
         $needed.Height -gt $label.ClientSize.Height) {
-        throw "Unreadable $field '$($label.Text)' at $size, Chinese=$zh, needs $needed, client=$($label.ClientSize)"
+        throw "Unreadable $field '$($label.Text)' at $size, Chinese=$zh, needs $needed, bounds=$($label.Bounds), parent=$($label.Parent.DisplayRectangle)"
     }
     if ($label.AccessibleName -ne $label.Text -and
         ((Get-PaneField '_toolTip').GetToolTip($label) -ne $label.AccessibleName -or !$label.AccessibleName)) {
@@ -261,6 +261,10 @@ try {
                 } elseif ($index -eq 2) {
                     Assert-Reachable '_txtExtractPreview' 3
                     Assert-Reachable '_txtComment'
+                    Assert-Reachable '_btnAnnoHl'
+                    $caption = (Get-PaneField '_btnAnnoHl').AccessibleName
+                    $full = if ($zh) { '^\u6c38\u4e45\u9ad8\u4eae$' } else { '^Permanent highlight$' }
+                    if ($caption -notmatch $full) { throw "Unexpected permanent highlight caption '$caption' at $size" }
                     Assert-Reachable '_btnAnnoComment'
                     Assert-Reachable '_chkWithLoc'
                     foreach ($button in $exports) {
@@ -429,7 +433,35 @@ try {
         }
     }
     Write-LayoutResult 'PASS retry clear action and full accessible status in both languages'
+    $normalStatusHeight = (Get-PaneField '_lblStatus').Parent.Height
+    foreach ($annotation in $true,$false) {
+        $type.GetMethod('SetEditStatus',$flags).Invoke($pane,@(1234,567,$annotation))
+        foreach ($width in 240,640,240) {
+            $size = "$width x 300"
+            if (![PaneScrollStyle]::Resize($hostForm.Handle, ($width*$scale), (300*$scale))) { throw "Cannot test counts at $size" }
+            [Windows.Forms.Application]::DoEvents()
+            Assert-Hint '_lblStatus' '1234.*567'
+            foreach ($zh in $true,$false) {
+                $type.GetField('_isZh',$flags).SetValue($pane,$zh)
+                [void]$type.GetMethod('ApplyLanguage',$flags).Invoke($pane,@($false))
+                [Windows.Forms.Application]::DoEvents()
+                $pattern = if ($zh) { '1234.*\u8df3\u8fc7.*567' } else { '1234.*(567 skipped|skipped 567)' }
+                Assert-InView (Get-PaneField '_lblStatus') 'Edit status'
+                Assert-Hint '_lblStatus' $pattern
+                Assert-ButtonText (Get-PaneField '_btnOpenLog')
+                $full = if ($zh) {
+                    $verb = if ($annotation) { '\u6807\u6ce8' } else { '\u66ff\u6362' }
+                    "^\u5df2$verb 1234 .*\u8df3\u8fc7 567 \u5904$"
+                } elseif ($annotation) { '^Annotated 1234, skipped 567$' } else { '^Replaced 1234, skipped 567$' }
+                if ((Get-PaneField '_lblStatus').AccessibleName -notmatch $full) { throw "Incomplete edit status at $size" }
+            }
+        }
+    }
+    Write-LayoutResult 'PASS annotation and replace counts and full accessible status in both languages'
     $type.GetMethod('SetStatus',$flags).Invoke($pane,@('Test error',$true))
+    $status = Get-PaneField '_lblStatus'
+    if ($status.AccessibleName -or (Get-PaneField '_toolTip').GetToolTip($status)) { throw 'Stale edit description' }
+    if ($status.Parent.Height -ne $normalStatusHeight) { throw 'Status bar did not return to normal height' }
     foreach ($size in '240x300','640x720') {
         $width,$height = $size.Split('x')
         if (![PaneScrollStyle]::Resize($hostForm.Handle, ([int]$width*$scale), ([int]$height*$scale))) {

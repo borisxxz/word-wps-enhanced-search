@@ -549,6 +549,76 @@ describe('Plugin 1: Enhanced Search Engine', () => {
     assert.equal(first.TrackRevisions, true);
   });
 
+  it('WPS keeps pending colors in two documents through paired read and write failures', t => {
+    const { invoke, scan } = syntheticWps(t);
+    const faults = [null, 'busyRead', 'busyWrite', 'ignoredWrite'];
+    const clear = () => invoke('doc.clearTempHighlights');
+    const mark = () => invoke('doc.highlightMatches', { matches: scan(), color: 'yellow' });
+    const ranges = doc => [doc.Range(2, 4), doc.Range(5, 7)];
+    const colors = doc => ranges(doc).map(r => r.HighlightColorIndex);
+    const paint = (doc, values) => ranges(doc).forEach((r, i) => { r.HighlightColorIndex = values[i]; });
+    let cases = 0;
+    for (const op of ['clear', 'highlight', 'permanent', 'replace', 'batch'])
+    for (const left of faults) for (const right of faults) {
+      // The fixture has one start offset per failure type.
+      if (left === right) continue;
+      for (const rollback of [false, true]) for (const useId of [false, true])
+      for (const original of [[0, 3], [4, 0], [3, 4], [4, 3]]) {
+        const { first: a, second: b, app } = installSyntheticWps();
+        a.Name = b.Name;
+        a.DocID = useId ? 43 : 0;
+        b.DocID = useId ? 44 : 0;
+        app.ScreenUpdating = a.TrackRevisions = b.TrackRevisions = true;
+        paint(a, original);
+        paint(b, [8, 9]);
+        assert.equal(mark().count, 2);
+        const arm = () => { if (left) a[left] = 2; if (right) a[right] = 5; };
+        const reset = () => { if (left) delete a[left]; if (right) delete a[right]; };
+        arm();
+        app.ActiveDocument = b;
+        const item = app.Documents.Item;
+        app.Documents.Item = () => { throw new Error('Host busy'); };
+        assert.equal(mark().remainingHighlights, 4);
+        app.Documents.Item = item;
+        app.ActiveDocument = a;
+        const matches = scan();
+        let ended = 0;
+        app.UndoRecord = {
+          StartCustomRecord() {},
+          EndCustomRecord() {
+            ended++;
+            if (rollback) { reset(); paint(a, [7, 7]); arm(); }
+          }
+        };
+        if (op === 'batch') invoke('doc.beginUndoGroup');
+        try {
+          assert.throws(() => {
+            if (op === 'clear') clear();
+            else if (op === 'highlight') mark();
+            else if (op === 'permanent') invoke('doc.annotateMatches', { matches, action: { type: 'highlight', color: 'red' } });
+            else invoke('doc.replaceMatches', { replacements: Engine.buildReplacePlan(matches, '乙方') });
+          }, { name: 'HighlightRestoreError' });
+        } finally { if (op === 'batch') invoke('doc.endUndoGroup'); }
+        assert.equal(ended, 1);
+        delete app.UndoRecord;
+        reset();
+        const pending = [left, right].map(f => !!f || rollback);
+        assert.deepEqual(colors(a), original.map((c, i) => pending[i] ? 7 : c));
+        assert.deepEqual(colors(b), [7, 7]);
+        ranges(a).forEach((r, i) => { if (!pending[i]) r.HighlightColorIndex = 6; });
+        assert.deepEqual(clear(), { count: pending.filter(Boolean).length, remainingHighlights: 2 });
+        assert.equal(clear().count, 0);
+        app.ActiveDocument = b;
+        assert.deepEqual(clear(), { count: 2, remainingHighlights: 0 });
+        assert.deepEqual(colors(a), original.map((c, i) => pending[i] ? c : 6));
+        assert.deepEqual(colors(b), [8, 9]);
+        assert.ok(!a.writes.length && !b.writes.length && a.TrackRevisions && b.TrackRevisions && app.ScreenUpdating);
+        cases++;
+      }
+    }
+    assert.equal(cases, 960);
+  });
+
   it('WPS retries writes rolled back when the host closes a failed undo record', t => {
     const { first, app, scan, invoke, replace } = syntheticWps(t);
     const matches = scan();
@@ -611,6 +681,134 @@ describe('Plugin 1: Enhanced Search Engine', () => {
     assert.deepEqual(clear(), { count: 1, remainingHighlights: 0 });
     assert.equal(a.HighlightColorIndex, 3);
     assert.equal(b.HighlightColorIndex, 5);
+  });
+
+  it('WPS excludes locked hits before grouped edits and separates clearing from the replacement undo', t => {
+    const { first, app, scan, invoke } = syntheticWps(t);
+    const matches = scan();
+    const color = i => first.Range(i, i + 2).HighlightColorIndex;
+    const clear = () => invoke('doc.clearTempHighlights');
+    first.locked = 2;
+    assert.deepEqual(invoke('doc.highlightMatches', { matches }), { count: 1, remainingHighlights: 1 });
+    assert.deepEqual([color(2), color(5)], [3, 7]);
+    const records = [];
+    app.UndoRecord = {
+      StartCustomRecord(label) { records.push([label, color(5)]); },
+      EndCustomRecord() { records.at(-1).push(color(5)); }
+    };
+    invoke('doc.beginUndoGroup', { label: 'two rules' });
+    try {
+      const replacements = Engine.buildReplacePlan(matches, '乙方');
+      assert.deepEqual(invoke('doc.replaceMatches', { replacements }), { count: 1, skipped: 1 });
+      assert.deepEqual(invoke('doc.replaceMatches', { replacements: Engine.buildReplacePlan(scan(), '丙方') }),
+        { count: 0, skipped: 1 });
+    } finally { invoke('doc.endUndoGroup'); }
+    assert.deepEqual(records, [['清除临时搜索高亮', 7, 3], ['two rules', 3, 3]]);
+    assert.equal(first.text, '😀甲方+乙方。\r');
+    assert.deepEqual(first.writes, [5]);
+    assert.deepEqual(clear(), { count: 0, remainingHighlights: 0 });
+    const locked = scan();
+    for (const type of ['highlight', 'comment', 'bold', 'color']) {
+      assert.deepEqual(invoke('doc.annotateMatches', { matches: locked, action: { type, color: 'red' } }),
+        { count: 0, skipped: 1 });
+    }
+    first.locked = 3; // The match also crosses this one-character control.
+    assert.equal(invoke('doc.highlightMatches', { matches: locked }).count, 0);
+    delete first.locked;
+    assert.equal(invoke('doc.highlightMatches', { matches: locked }).count, 1);
+    records.length = 0;
+    assert.equal(invoke('doc.replaceMatches', { replacements: Engine.buildReplacePlan(locked, '丙方') }).count, 1);
+    assert.deepEqual(records.map(r => r[0]), ['清除临时搜索高亮', '增强搜索替换']);
+    assert.equal(first.text, '😀丙方+乙方。\r');
+  });
+
+  it('WPS requests layout after restoring screen updates without moving the selection', t => {
+    const { first, app, scan, invoke } = syntheticWps(t);
+    const range = first.Range(5, 7);
+    app.Selection = Object.freeze({ Range: range });
+    app.ScreenUpdating = true;
+    const reads = [];
+    app.ActiveWindow.GetPoint = current => {
+      reads.push([current === range, current.HighlightColorIndex, app.ScreenUpdating]);
+      throw new Error('Window hidden');
+    };
+    const matches = scan();
+    invoke('doc.highlightMatches', { matches, color: 'yellow' });
+    assert.equal(invoke('doc.clearTempHighlights').count, 2);
+    assert.deepEqual(reads, [[true, 7, true], [true, 3, true]]);
+    assert.deepEqual(first.selected, []);
+    app.ScreenUpdating = false;
+    invoke('doc.highlightMatches', { matches });
+    invoke('doc.clearTempHighlights');
+    assert.equal(reads.length, 2);
+    assert.equal(app.ScreenUpdating, false);
+  });
+
+  it('WPS permanent highlights survive Clear and leave temporary colors in other documents alone', t => {
+    const { first, second, app, scan, invoke } = syntheticWps(t);
+    first.Name = second.Name;
+    first.DocID = 101;
+    second.DocID = 102;
+    const colors = d => [d.Range(2, 4).HighlightColorIndex, d.Range(5, 7).HighlightColorIndex];
+    const clear = () => invoke('doc.clearTempHighlights');
+    const mark = () => invoke('doc.highlightMatches', { matches: scan(), color: 'yellow' });
+    const annotate = matches => invoke('doc.annotateMatches', { matches, action: { type: 'highlight', color: 'red' } });
+    app.ActiveDocument = second;
+    mark();
+    app.ActiveDocument = first;
+    first.Range(5, 7).HighlightColorIndex = 4;
+    mark();
+    const stale = scan();
+    const hits = scan();
+    assert.equal(annotate(stale).skipped, 2);
+    assert.deepEqual(colors(first), [7, 7], 'A stale operation should keep the temporary colors');
+    first.busyWrite = 2;
+    assert.throws(() => annotate(hits), e => e.name === 'HighlightRestoreError');
+    assert.deepEqual(colors(first), [7, 4], 'Do not apply the new color if a restore failed');
+    delete first.busyWrite;
+    const result = annotate([hits[0]]);
+    assert.equal(result.count, 1);
+    assert.equal(result.skipped, 0);
+    assert.equal(result.remainingHighlights, 2);
+    assert.deepEqual(clear(), { count: 0, remainingHighlights: 2 });
+    assert.deepEqual(colors(first), [6, 4]);
+    assert.deepEqual(colors(second), [7, 7]);
+    app.ActiveDocument = second;
+    assert.deepEqual(clear(), { count: 2, remainingHighlights: 0 });
+    assert.deepEqual(colors(second), [3, 3]);
+    assert.deepEqual(colors(first), [6, 4]);
+  });
+
+  it('WPS reports permanent colors after a rejected write or an undo rollback', t => {
+    const { first, app, scan, invoke } = syntheticWps(t);
+    app.ScreenUpdating = first.TrackRevisions = true;
+    const a = first.Range(2, 4), b = first.Range(5, 7);
+    const annotate = () => invoke('doc.annotateMatches', {
+      matches: scan(), action: { type: 'highlight', color: 'red' }
+    });
+    first.ignoredWrite = 2;
+    assert.deepEqual(annotate(), { count: 1, skipped: 1 });
+    assert.equal(a.HighlightColorIndex, 3);
+    assert.equal(b.HighlightColorIndex, 6);
+    b.HighlightColorIndex = 4;
+    app.UndoRecord = { StartCustomRecord() {}, EndCustomRecord() { b.HighlightColorIndex = 4; } };
+    assert.deepEqual(annotate(), { count: 0, skipped: 2 });
+    assert.equal(a.HighlightColorIndex, 3);
+    assert.equal(b.HighlightColorIndex, 4);
+    delete app.UndoRecord;
+    delete first.ignoredWrite;
+    invoke('doc.highlightMatches', { matches: scan(), color: 'red' });
+    first.busyWrite = 2;
+    assert.throws(annotate, e => e.name === 'HighlightRestoreError');
+    delete first.busyWrite;
+    const result = annotate();
+    assert.equal(result.count, 2);
+    assert.equal(result.skipped, 0);
+    assert.equal(invoke('doc.clearTempHighlights').count, 0);
+    assert.equal(a.HighlightColorIndex, 6);
+    assert.equal(b.HighlightColorIndex, 6);
+    assert.equal(app.ScreenUpdating, true);
+    assert.equal(first.TrackRevisions, true);
   });
 
   it('WPS leaves a mixed-color duplicate intact when highlighting the other match', t => {

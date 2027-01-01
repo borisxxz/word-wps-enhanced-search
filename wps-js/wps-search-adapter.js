@@ -8,6 +8,7 @@
   var explicitUndoDepth = 0;
   var batchDocKey = null;
   var batchUndo = null;
+  var batchLabel = '';
 
   function getApp() {
     if (root.wps && typeof root.wps.WpsApplication === 'function') return root.wps.WpsApplication();
@@ -85,26 +86,48 @@
     return null;
   }
 
-  function hasOriginalColor(snap) {
-    return readHighlight(snap.range) === snap.orig;
+  // Writing inside a locked content control can cancel *every* edit in the
+  // current WPS undo record. Check both containing and intersecting controls.
+  function hasControls(doc) {
+    try {
+      var controls = doc.ContentControls;
+      return !!controls && Number(controls.Count) > 0;
+    } catch (e) { return true; }
   }
 
-  function restoreHighlights(docKey, finishUndo, clearOnly) {
+  function isLocked(range) {
+    try {
+      var parent = range.ParentContentControl;
+      var depth = 0;
+      while (parent) {
+        if (++depth > 64 || parent.LockContents) return true;
+        parent = parent.ParentContentControl;
+      }
+      var controls = range.ContentControls;
+      for (var i = controls.Count; i > 0; i--) {
+        if (controls.Item(i).LockContents) return true;
+      }
+      return false;
+    } catch (e) { return true; }
+  }
+
+  function clearHighlights(app, doc, docKey) {
+    discardClosedHighlights(app, docKey);
     var owned = tempHighlights.filter(function (snap) { return sameDocKey(snap.docKey, docKey); });
-    if (!owned.length) return 0;
-    owned.forEach(function (snap) {
-      try {
-        if (snap.range.Start != null) snap.range.HighlightColorIndex = snap.orig;
-      } catch (e) { }
+    if (!owned.length) return { count: 0, remainingHighlights: tempHighlights.length };
+    ensureWritableDoc(app, doc);
+    var checkLocks = hasControls(doc);
+    withDocBatch(app, doc, '清除临时搜索高亮', function () {
+      owned.forEach(function (snap) {
+        try {
+          if (snap.range.Start != null && !(checkLocks && isLocked(snap.range))) {
+            snap.range.HighlightColorIndex = snap.orig;
+          }
+        } catch (e) { }
+      });
     });
-    // A rejected write can make WPS roll back other colors at EndCustomRecord.
-    // Keep a successful edit in one undo step. On failure, stop it and recheck.
-    if (clearOnly && !explicitUndoDepth) finishUndo();
-    var confirmed = owned.filter(hasOriginalColor);
-    if (confirmed.length !== owned.length) {
-      finishUndo();
-      confirmed = confirmed.filter(hasOriginalColor);
-    }
+    // EndCustomRecord can roll back neighboring writes. Verify before forgetting a color.
+    var confirmed = owned.filter(function (snap) { return readHighlight(snap.range) === snap.orig; });
     confirmed.forEach(function (snap) { snap.range = null; });
     tempHighlights = tempHighlights.filter(function (snap) { return snap.range != null; });
     if (confirmed.length !== owned.length) {
@@ -112,18 +135,35 @@
       error.name = 'HighlightRestoreError';
       throw error;
     }
-    return confirmed.length;
+    return { count: confirmed.length, remainingHighlights: tempHighlights.length };
   }
 
-  function clearHighlights(app, doc, docKey) {
-    discardClosedHighlights(app, docKey);
-    if (!tempHighlights.some(function (snap) { return sameDocKey(snap.docKey, docKey); })) {
-      return { count: 0, remainingHighlights: tempHighlights.length };
-    }
-    ensureWritableDoc(app, doc);
-    return withDocBatch(app, doc, '清除临时搜索高亮', function (finishUndo) {
-      return { count: restoreHighlights(docKey, finishUndo, true), remainingHighlights: tempHighlights.length };
+  function permanentHighlights(app, doc, matches, color) {
+    var index = nameToHlIndex(color);
+    var targets = [];
+    var checkLocks = hasControls(doc);
+    matches.forEach(function (m) {
+      var sub = resolveSubRange(m.segmentId, m.start, m.length, m.matchText || m.oldText);
+      if (sub && !(checkLocks && isLocked(sub))) targets.push(sub);
     });
+
+    // A stale request must not clear anything. Finish the restore separately:
+    // a rejected annotation can roll back its whole undo group in WPS.
+    var hadTemp = tempHighlights.length > 0;
+    if (targets.length) {
+      ensureSameDoc(app.ActiveDocument);
+      if (hadTemp) clearHighlights(app, doc, scannedDocKey);
+      ensureSameDoc(app.ActiveDocument);
+      withDocBatch(app, doc, '增强搜索批量标注', function () {
+        targets.forEach(function (target) {
+          try { target.HighlightColorIndex = index; } catch (e) { }
+        });
+      });
+    }
+    var count = targets.filter(function (target) { return readHighlight(target) === index; }).length;
+    var result = { count: count, skipped: matches.length - count };
+    if (hadTemp) result.remainingHighlights = tempHighlights.length;
+    return result;
   }
 
   function checkWritable(app, doc) {
@@ -157,24 +197,14 @@
     if (!res.ok) throw new Error(res.reason);
   }
 
-  function finishBatchUndo() {
-    try { if (batchUndo) batchUndo.EndCustomRecord(); } catch (e) { }
-    batchUndo = null;
-  }
-
-  function withDocBatch(app, doc, undoLabel, fn) {
+  function withDocBatch(app, doc, undoLabel, fn, joinBatch) {
     var prevUpdating = true;
     var changedUpdating = false;
     var prevTrack = false;
     var changedTrack = false;
     var startedUndo = false;
     var undoRec = null;
-    function finishUndo() {
-      if (startedUndo) {
-        startedUndo = false;
-        try { undoRec.EndCustomRecord(); } catch (e) { }
-      } else if (batchUndo) finishBatchUndo();
-    }
+    var grouped = joinBatch && explicitUndoDepth > 0;
 
     try {
       try {
@@ -193,24 +223,33 @@
         }
       } catch (e) { }
 
-      if (undoLabel && explicitUndoDepth === 0) {
+      if (undoLabel && !batchUndo) {
         try {
           undoRec = app.UndoRecord;
           if (undoRec && typeof undoRec.StartCustomRecord === 'function') {
-            undoRec.StartCustomRecord(undoLabel);
-            startedUndo = true;
+            undoRec.StartCustomRecord(grouped ? batchLabel : undoLabel);
+            if (grouped) batchUndo = undoRec;
+            else startedUndo = true;
           }
         } catch (e) { startedUndo = false; }
       }
 
-      return fn(finishUndo);
+      return fn();
     } finally {
-      if (startedUndo) finishUndo();
+      if (startedUndo) { try { undoRec.EndCustomRecord(); } catch (e) { } }
       if (changedTrack) {
         try { doc.TrackRevisions = prevTrack; } catch (e) { }
       }
       if (changedUpdating) {
         try { app.ScreenUpdating = prevUpdating; } catch (e) { }
+        // Linux WPS can leave the old color on screen after Esc. A read-only
+        // layout query flushes it without moving, reversing or focusing the selection.
+        if (!batchUndo) {
+          try {
+            var view = app.ActiveWindow;
+            if (view && typeof view.GetPoint === 'function') view.GetPoint(app.Selection.Range);
+          } catch (e) { /* Some hosts have no visible text selection. */ }
+        }
       }
     }
   }
@@ -363,11 +402,13 @@
   function resolveSubRange(segId, start, length, expectedOldText) {
     var base = segmentMap[segId];
     if (!base) return null;
-    var rawBase;
-    try { rawBase = String(base.Text || ''); } catch (e) { return null; }
+    var rawBase, bs, be;
+    try {
+      rawBase = String(base.Text || '');
+      bs = Number(base.Start);
+      be = Number(base.End);
+    } catch (e) { return null; }
     var baseText = cleanText(rawBase);
-    var bs = Number(base.Start);
-    var be = Number(base.End);
     var cleanLen = baseText.length;
     if (start < 0 || length <= 0 || start % 1 !== 0 || length % 1 !== 0 || start + length > cleanLen) return null;
     var verify = typeof expectedOldText === 'string' && expectedOldText.length > 0;
@@ -376,7 +417,8 @@
 
     var storyCleanEnd = be - (rawBase.length - cleanLen);
     var s = bs + start;
-    var sub = base.Duplicate;
+    var sub;
+    try { sub = base.Duplicate; } catch (e) { return null; }
     var delta = storyCleanEnd - bs - cleanLen;
     if (delta === 0 || !verify) {
       if (s + length > storyCleanEnd) return null;
@@ -388,7 +430,8 @@
 
     // A duplicate word can match at a different story offset. Require its visible prefix too.
     if (storyCleanEnd - bs > 20000) return null;
-    var prefix = base.Duplicate;
+    var prefix;
+    try { prefix = base.Duplicate; } catch (e) { return null; }
     var before = baseText.slice(0, start);
     var hi = Math.min(storyCleanEnd - length, s + Math.max(0, delta) + 16);
     for (var probe = Math.max(bs, s - 8); probe <= hi; probe++) {
@@ -456,7 +499,9 @@
     if (method === 'doc.endUndoGroup') {
       if (explicitUndoDepth > 0 && --explicitUndoDepth === 0) {
         batchDocKey = null;
-        finishBatchUndo();
+        batchLabel = '';
+        try { if (batchUndo) batchUndo.EndCustomRecord(); } catch (e) { }
+        batchUndo = null;
       }
       return { ok: true };
     }
@@ -473,16 +518,11 @@
     }
 
     if (method === 'doc.beginUndoGroup') {
-      var label = String(params.label || params.name || '增强搜索批量操作');
       if (explicitUndoDepth++ === 0) {
+        // Guard the active document now, but open the text undo record only
+        // after the first replacement has safely cleared temporary colors.
         batchDocKey = getDocKey(doc);
-        try {
-          var undo = app.UndoRecord;
-          if (undo && typeof undo.StartCustomRecord === 'function') {
-            undo.StartCustomRecord(label);
-            batchUndo = undo;
-          }
-        } catch (e) { }
+        batchLabel = String(params.label || params.name || '增强搜索批量操作');
       }
       return { ok: true };
     }
@@ -655,12 +695,14 @@
       ensureWritableDoc(app, doc);
       // A failed new highlight must not roll back a previous clear.
       if (tempHighlights.length) clearHighlights(app, doc, scannedDocKey);
+      ensureSameDoc(app.ActiveDocument);
+      var checkHighlightLocks = hasControls(doc);
       var hlIdx = nameToHlIndex(params.color);
       var first = tempHighlights.length;
       withDocBatch(app, doc, '增强搜索高亮命中', function () {
         (params.matches || []).forEach(function (m) {
           var sub = resolveSubRange(m.segmentId, m.start, m.length, m.matchText || m.oldText);
-          if (!sub) return;
+          if (!sub || (checkHighlightLocks && isLocked(sub))) return;
           // Mixed or unreadable formatting cannot be safely restored with a single color.
           var orig = readHighlight(sub);
           if (orig == null) return;
@@ -685,41 +727,41 @@
     if (method === 'doc.replaceMatches') {
       ensureSameDoc(doc);
       ensureWritableDoc(app, doc);
-      return withDocBatch(app, doc, '增强搜索替换', function (finishUndo) {
-        var reps = params.replacements || [];
-        if (reps.length && tempHighlights.length) {
-          discardClosedHighlights(app, scannedDocKey);
-          restoreHighlights(scannedDocKey, finishUndo);
-        }
+      var reps = params.replacements || [];
+      if (reps.length && tempHighlights.length) clearHighlights(app, doc, scannedDocKey);
+      ensureSameDoc(app.ActiveDocument);
+      var checkReplaceLocks = hasControls(doc);
+      return withDocBatch(app, doc, '增强搜索替换', function () {
         var rCnt = 0;
         var skipped = 0;
         for (var ri = 0; ri < reps.length; ri++) {
           var rep = reps[ri];
           var subR = resolveSubRange(rep.segmentId, rep.start, rep.end - rep.start, rep.oldText);
-          if (!subR) { skipped++; continue; }
+          if (!subR || (checkReplaceLocks && isLocked(subR))) { skipped++; continue; }
           subR.Text = String(rep.newText === undefined || rep.newText === null ? '' : rep.newText);
           rCnt++;
         }
         var result = { count: rCnt, skipped: skipped };
         if (tempHighlights.length) result.remainingHighlights = tempHighlights.length;
         return result;
-      });
+      }, true);
     }
 
     if (method === 'doc.annotateMatches') {
       ensureSameDoc(doc);
       ensureWritableDoc(app, doc);
+      var action = params.action || {};
+      if (action.type === 'highlight') return permanentHighlights(app, doc, params.matches || [], action.color);
+      var checkAnnotationLocks = hasControls(doc);
       return withDocBatch(app, doc, '增强搜索批量标注', function () {
-        var action = params.action || {};
         var aCnt = 0;
         var skipped = 0;
         (params.matches || []).forEach(function (m) {
           var subA = resolveSubRange(m.segmentId, m.start, m.length, m.matchText || m.oldText);
-          if (!subA) { skipped++; return; }
+          if (!subA || (checkAnnotationLocks && isLocked(subA))) { skipped++; return; }
           try {
             if (action.type === 'bold') subA.Font.Bold = 1;
             else if (action.type === 'color') subA.Font.Color = hexToWordColor(action.color);
-            else if (action.type === 'highlight') subA.HighlightColorIndex = nameToHlIndex(action.color);
             else if (action.type === 'comment') {
               // WPS crashes if adding a comment outside MainTextStory (StoryType === 1)
               if (Number(subA.StoryType) !== 1) { skipped++; return; }

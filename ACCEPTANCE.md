@@ -15,7 +15,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 
 - `Inventory` 只读查看当前注册表视图中可用的宿主、版本和可执行文件架构。另一视图的注册可能不同。
 - `Displays` 在每块屏幕上创建一个隐藏测量窗口，打印物理边界、工作区与有效 DPI。多屏优先选择 DPI 不同且工作区都至少 1000×680 的一对。使用 `-RequireMixedDpi` 可在启动 Word 之前单独确认条件，不具备时返回非零退出码。
-- `Offline` 校验包内文件、运行 Rust 接口和文档切换测试，再用独立桌面检查深色 200% 的 WinForms 布局。适配器测试模拟读取失败、写入被拒和写入未生效，核对部分清除后只重试剩余高亮，并阻止覆盖原色的操作。64 位系统运行 x86 和 x64，32 位系统只运行 x86。原生接口、适配器和范围测试把插件诊断日志写入临时测试目录，结束后删除。
+- `Offline` 校验包内文件、运行 Rust 接口和文档切换测试，再用独立桌面检查深色 200% 的 WinForms 布局。每种架构的适配器都运行 960 组双文档故障模拟，包括读取失败、写入被拒、写入未生效和撤销组回滚，核对只重试剩余高亮并保留后续手工改色。64 位系统运行 x86 和 x64，32 位系统只运行 x86。原生接口、适配器和范围测试把插件诊断日志写入临时测试目录，结束后删除。
 - `Layout` 在可用架构上依次运行两种配色和五档模拟缩放。64 位 Windows 共 20 轮。每轮在同一个面板模拟 100% 到 200% 再返回时的可用空间，逐步检查查询、已展开的筛选、焦点和首个方向键。实际窗口 DPI 另列。系统缩放不会改变。
 
 ### Windows 安装、升级、卸载与偏好
@@ -88,7 +88,9 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp Word
 ```
 
-范围测试只对合成文档加锁和解锁。先启用只读保护，再单独锁住一个内容控件。检查临时高亮数与实际颜色一致、受保护时保留原色记录、按 Esc 提示重试、批量替换遇到未恢复高亮时停止。部分宿主会在结束撤销组时回滚另一处已经成功的改色。解锁后应恢复所有仍为临时颜色的位置，已恢复位置上的手工改色应保留。查看 `Esc locked highlight retry` 和 `Batch locked highlight retry` 两条记录。
+范围测试只对合成文档加锁和解锁。先启用只读保护，再单独锁住一个内容控件。核对临时和永久高亮的数量及实际颜色。对已临时标黄的两处永久标红，再次清除应返回 0，颜色仍为 6/6。原色未恢复时，再次高亮、永久高亮和替换都应停止。解锁后只重试未恢复的位置，保留已恢复位置上的手工改色。查看 `Esc`、`Permanent` 和 `Batch` 的 `locked highlight retry` 记录。
+
+另一组用例在 `AAxxAA` 的第一处加锁，给第二处临时标黄。两条规则先后把可编辑的 `AA` 改成 `BB`、`CC`，第三条只命中锁定位置。核对正文为 `AAxxCC`，一次撤销后应回到 `AAxxAA` 和颜色 3/4。加粗、修改字色和插入批注应各有一处成功、一处跳过。
 
 ### macOS 与 Linux 的 WPS 文字
 
@@ -108,16 +110,19 @@ python3 -B tests/wps-profile-smoke.py --package-root "../WPS JS"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\wps-profile-smoke.ps1 -PackageRoot "..\WPS JS"
 ```
 
-实际 macOS 宿主需要另外验收。请用允许安装和移除测试插件的独立配置，确认没有既有增强搜索副本。
+实际 macOS、Linux 宿主均可按以下步骤验收。请用允许安装和移除测试插件的独立配置，确认没有既有增强搜索副本。
 
 1. 退出 WPS 后运行 `bash installers/install-wps-js.sh`。启动 WPS 文字，只开一份空白的临时文档，打开增强搜索面板。
-2. 记录 macOS 及 WPS 版本、处理器架构、屏幕缩放、面板初始宽度和重开后宽度。分别检查中英文窄窗。检查 ⌘F 与 ⌘H 到达面板时的焦点行为。若被系统或宿主截获，单列结果。
-3. 在该任务窗格的开发者控制台载入 `tests/live-wps-jsapi.js` 后执行 `runWpsRangeSmoke()`。只在隔离配置使用。它新建两份测试文档，检查同词定位、跨文档保护、选区、批量操作、页眉页脚与原色恢复，最后应只剩原空白文档。保存返回的通过项或第一条错误。无法使用控制台时请保留待测标记。
-4. 清除临时高亮。退出 WPS 后运行 `bash installers/uninstall-wps-js.sh`，重开 WPS 确认测试插件已移除。
+2. 记录系统及 WPS 版本、处理器架构、屏幕缩放、面板初始宽度和重开后宽度。分别检查中英文窄窗。macOS 用 ⌘F 与 ⌘H，Linux 用 Ctrl+F 与 Ctrl+H。若被系统或宿主截获，单列结果。
+3. 在该任务窗格的开发者控制台载入 `tests/live-wps-jsapi.js`。先执行 `runWpsRangeSmoke()`，核对 5 项范围结果和初始文档。再执行 `runWpsHighlightSmoke()`，核对 11 项高亮与编辑结果。每次新建两份文档，结束后应只剩初始文档。脚本依赖稳定的 `DocID`。第二组会在新文档中锁定内容控件、启用和解除编辑保护、创建批注并执行一次撤销。只在隔离配置中运行，期间不要切窗或编辑。保存返回的通过项或第一条错误。无法运行的部分请标为待测。
+4. 在临时文档输入 `abc def abc`，搜索 `abc` 并标黄。按 `Esc` 后不移动鼠标，不再点击，确认正文黄色已消失且选区不变。再次标黄，在“提取标注”页选择红色并点击“永久高亮”。返回搜索页按 `Esc`、再点击“清高亮”，两处都应保留红色。
+5. 搜索 `abc`，把替换内容设为 `XYZ`。分别点击“全部替换”后取消、按 `Esc`，两处原文应保留。再确认一次，应得到 `XYZ def XYZ`，撤销一次应恢复 `abc def abc`。锁定首处内容控件后重新搜索、确认替换，核对仅第二处变化以及中英文提示均为替换 1 处、跳过 1 处。再撤销，核对两处文字与原色。
+6. 在“批量清洗”页输入 `abc => XYZ`，先取消执行，再确认执行，核对报告与正文。Linux WPS 可能用数字 `1` 表示确认，用 `0` 表示取消。无法取得明确确认时不应写入。
+7. 放弃保存临时文档，退出 WPS。运行 `bash installers/uninstall-wps-js.sh`，重开 WPS 确认测试插件已移除。
 
 ### 可选浏览器回归
 
-有 Node.js 22、Playwright 和 Edge 时，可执行以下离线回归。若 Playwright 不在默认模块路径，设置 `PW_LIB` 指向已安装的 Playwright 模块。Node 用模拟文档检查切窗、文档编号暂不可用和部分高亮恢复。浏览器测试模拟一次清除失败，切换语言后再按 Esc 并核对原色，同时检查 Meta 键事件。真实宿主是否分发快捷键仍需实测。
+有 Node.js 22、Playwright 和 Edge 时，可执行以下离线回归。若 Playwright 不在默认模块路径，设置 `PW_LIB` 指向已安装的 Playwright 模块。Node 覆盖 960 组双文档故障模拟，包括文档编号不可用、切窗和恢复失败。浏览器测试覆盖永久标注、部分写入失败、跳过锁定命中、双语计数、按 Esc 重试和 Meta 键事件。真实宿主是否分发快捷键仍需实测。
 
 ```sh
 node --test tests/search-engine.test.js

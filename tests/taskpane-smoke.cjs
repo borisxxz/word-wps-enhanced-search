@@ -252,6 +252,190 @@ async function testWpsSwitch(browser, colorScheme) {
   } finally { await page.close(); }
 }
 
+async function testConfirmations(browser) {
+  const page = await browser.newPage({ viewport: { width: 400, height: 720 }, offline: true });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const reply = value => page.evaluate(v => {
+    window.confirm = v === 'missing' ? undefined : () => {
+      if (v === 'throw') throw new Error('Dialog not supported');
+      return v;
+    };
+  }, value);
+  const profiles = () => page.locator('#selBatchProfile option').count();
+  const text = () => page.evaluate(() => Application.ActiveDocument.text);
+  try {
+    // Only the WPS JSAPI host uses the numeric confirmation contract.
+    await page.goto(paneUrl);
+    await page.click('#tab-batch');
+    await page.fill('#txtProfileName', 'Disposable');
+    await page.fill('#txtBatchRules', 'abc => XYZ');
+    await page.click('#btnSaveProfile');
+    const before = await profiles();
+    assert.ok(before > 1);
+    await page.selectOption('#selBatchProfile', String(before - 1));
+    for (const value of [1, '1', 'missing', 'throw', false]) {
+      await reply(value);
+      await page.click('#btnDelProfile');
+      assert.equal(await profiles(), before, 'Unexpected profile deletion: ' + value);
+    }
+    await reply(true);
+    await page.click('#btnDelProfile');
+    assert.equal(await profiles(), before - 1);
+
+    await page.addInitScript(installSyntheticWps);
+    if (!packagedWps) await page.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
+    await page.goto(wpsUrl);
+    await page.evaluate(() => { Application.ActiveDocument.locked = 2; });
+    await page.fill('#txtQuery', '甲方');
+    await page.fill('#txtReplace', '乙方');
+    await page.click('#btnSearch');
+    await page.click('#btnHighlight');
+    const original = await text();
+    for (const value of [false, 0, 2, -1, '0', '1', 'true', null, {}, 'missing', 'throw']) {
+      await reply(value);
+      await page.click('#btnReplaceAll');
+      assert.equal(await text(), original, 'Unexpected replace: ' + value);
+      assert.equal(await page.evaluate(() => Application.ActiveDocument.Range(5, 7).HighlightColorIndex), 7);
+    }
+    await reply(1);
+    await page.click('#btnReplaceAll');
+    assert.equal(await text(), '😀甲方+乙方。\r');
+    assert.equal(await page.textContent('#statusText'), '已替换 1 处，跳过 1 处。请重新搜索。');
+    await page.click('#btnLangToggle');
+    assert.equal(await page.textContent('#statusText'), 'Replaced 1, skipped 1. Search again.');
+    await page.click('#tab-batch');
+    await page.fill('#txtBatchRules', '乙方 => 丙方');
+    await reply(0);
+    await page.click('#btnRunBatch');
+    assert.equal(await text(), '😀甲方+乙方。\r');
+    await reply(1);
+    await page.click('#btnRunBatch');
+    assert.equal(await text(), '😀甲方+丙方。\r');
+    assert.deepEqual(errors, []);
+    console.log('PASS boolean and WPS numeric confirmations, cancellation and unavailable dialogs', packagedWps ? 'packaged' : 'source');
+  } finally { await page.close(); }
+}
+
+async function testWpsAnnotations(browser, colorScheme) {
+  const page = await browser.newPage({ viewport: { width: 300, height: 464 }, colorScheme, offline: true });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  const colors = () => page.evaluate(() => [2, 5].map(i => Application.ActiveDocument.Range(i, i + 2).HighlightColorIndex));
+  const annotate = async color => {
+    await page.click('#tab-extract');
+    await page.selectOption('#selAnnoHlColor', color);
+    await page.click('#btnAnnoHl');
+  };
+  async function checkFormRows(language) {
+    for (const width of [240, 300, 460, 540]) {
+      await page.setViewportSize({ width, height: 464 });
+      const failures = await page.evaluate(() => {
+        const el = id => document.getElementById(id);
+        const fold = el('foldFormat');
+        const wasOpen = fold.open;
+        const issues = [];
+        for (const [tab, field, action] of [
+          ['search', 'fmtFont', 'btnResetFmt'],
+          ['batch', 'txtProfileName', 'btnSaveProfile'],
+          ['extract', 'txtCommentBody', 'btnAnnoComment']
+        ]) {
+          el('tab-' + tab).click();
+          if (tab === 'search') fold.open = true;
+          const button = el(action), input = el(field), pane = el('pane-' + tab);
+          const caption = document.createRange();
+          caption.selectNodeContents(button);
+          if (caption.getClientRects().length !== 1 || button.scrollWidth > button.clientWidth + 1 ||
+              button.getBoundingClientRect().right > innerWidth + 1 || pane.scrollWidth > innerWidth + 1 ||
+              input.clientWidth < 72 || input.getBoundingClientRect().right > button.getBoundingClientRect().left) {
+            issues.push({ action, width: button.clientWidth, input: input.clientWidth, lines: caption.getClientRects().length });
+          }
+        }
+        fold.open = wasOpen;
+        return issues;
+      });
+      assert.deepEqual(failures, [], language + ' single-line actions and usable inputs at ' + width + 'px');
+    }
+    await page.setViewportSize({ width: 300, height: 464 });
+  }
+  const fits = () => page.evaluate(() => ['btnAnnoHl', 'statusText'].every(id => {
+    const el = document.getElementById(id);
+    const rect = el.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth && el.scrollWidth <= el.clientWidth + 1 &&
+      el.scrollHeight <= el.clientHeight + 1;
+  }));
+  try {
+    await page.addInitScript(installSyntheticWps);
+    if (!packagedWps) await page.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
+    await page.goto(wpsUrl);
+    await page.fill('#txtQuery', '甲方');
+    await page.click('#btnSearch');
+    await page.click('#btnHighlight');
+    assert.deepEqual(await colors(), [7, 7]);
+    await page.evaluate(() => { Application.ActiveDocument.busyWrite = 2; });
+    await annotate('red');
+    assert.match(await page.textContent('#statusText'), /高亮.*重试/);
+    assert.deepEqual(await colors(), [7, 3], 'A failed restore must stop permanent color writes');
+    await page.evaluate(() => { delete Application.ActiveDocument.busyWrite; });
+    await page.click('#tab-search');
+    await page.press('#txtQuery', 'Escape');
+    assert.deepEqual(await colors(), [3, 3]);
+    await page.click('#btnHighlight');
+    await annotate('red');
+    assert.equal(await page.textContent('#btnAnnoHl'), '永久高亮');
+    assert.equal(await page.textContent('#statusText'), '已标注 2 处');
+    assert.deepEqual(await colors(), [6, 6]);
+    await page.click('#tab-search');
+    await page.press('#txtQuery', 'Escape');
+    assert.equal(await page.textContent('#statusText'), '已标注 2 处');
+    await page.click('#btnClearHighlight');
+    assert.match(await page.textContent('#statusText'), /当前文档没有临时高亮/);
+    assert.deepEqual(await colors(), [6, 6], 'Clear must keep the permanent color');
+    await page.evaluate(() => { Application.ActiveDocument.ignoredWrite = 2; });
+    await annotate('blue');
+    assert.deepEqual(await colors(), [6, 2]);
+    assert.equal(await page.textContent('#statusText'), '已标注 1 处，跳过 1 处');
+    assert.equal(await page.locator('#statusText').getAttribute('class'), 'status-err');
+    assert.ok(await fits(), 'Chinese annotation, narrow pane');
+    await checkFormRows('Chinese');
+    await page.click('#btnLangToggle');
+    assert.equal(await page.textContent('#btnAnnoHl'), 'Permanent highlight');
+    assert.equal(await page.textContent('#statusText'), 'Annotated 1, skipped 1');
+    assert.ok(await fits(), 'English annotation, narrow pane');
+    await checkFormRows('English');
+    await page.click('button[data-help="annotate"]');
+    assert.match(await page.textContent('#helpBody'), /retry Clear on the Search tab/);
+    await page.keyboard.press('Escape');
+    await page.click('#btnLangToggle');
+    assert.equal(await page.textContent('#statusText'), '已标注 1 处，跳过 1 处');
+    await page.evaluate(() => {
+      delete Application.ActiveDocument.ignoredWrite;
+      Application.ActiveDocument.locked = 2;
+    });
+    await page.click('#tab-search');
+    await page.click('#btnHighlight');
+    assert.deepEqual(await colors(), [6, 7]);
+    await page.click('#tab-batch');
+    await page.fill('#txtBatchRules', '甲方 => 乙方\n乙方 => 丁方\n甲方 => 丙方');
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('#btnRunBatch');
+    assert.equal(await page.evaluate(() => Application.ActiveDocument.text), '😀甲方+丁方。\r');
+    assert.deepEqual(await colors(), [6, 2]);
+    assert.equal(await page.textContent('#statusText'), '已替换 2 处，跳过 2 处');
+    assert.equal(await page.locator('#statusText').getAttribute('class'), 'status-err');
+    assert.match(await page.textContent('#batchSummary'), /#3 已替换 0 处，跳过 1 处/);
+    await page.click('#btnLangToggle');
+    assert.equal(await page.textContent('#statusText'), 'Replaced 2, skipped 2');
+    assert.equal(await page.textContent('#batchSummary'),
+      '#1 Replaced 1, skipped 1 · 甲方\n#2 Replaced 1 · 乙方\n#3 Replaced 0, skipped 1 · 甲方');
+    await page.click('#btnPreviewBatch');
+    await page.click('#btnLangToggle');
+    assert.doesNotMatch(await page.textContent('#batchSummary'), /跳过|skipped/i);
+    assert.deepEqual(errors, []);
+    console.log('PASS WPS JS permanent colors, retries, locked batch and bilingual counts', colorScheme, packagedWps ? 'packaged' : 'source');
+  } finally { await page.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch({channel:'msedge', headless:true});
   try {
@@ -355,6 +539,10 @@ async function testWpsSwitch(browser, colorScheme) {
       await page.close();
     }
     await testWpsPreferences(browser);
-    for (const theme of ['light', 'dark']) await testWpsSwitch(browser, theme);
+    await testConfirmations(browser);
+    for (const theme of ['light', 'dark']) {
+      await testWpsSwitch(browser, theme);
+      await testWpsAnnotations(browser, theme);
+    }
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e); process.exitCode=1;});

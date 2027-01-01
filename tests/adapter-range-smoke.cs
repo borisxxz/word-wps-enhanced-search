@@ -39,6 +39,14 @@ public static class AdapterRangeSmoke
         }
     }
 
+    public sealed class Controls
+    {
+        public readonly int Count;
+        public Controls(bool included) { Count = included ? 1 : 0; }
+        public Controls Item(int index) { return this; }
+        public bool LockContents { get { return true; } }
+    }
+
     public sealed class Document
     {
         public string FullName;
@@ -47,6 +55,8 @@ public static class AdapterRangeSmoke
         public int Color = 3;
         public int SecondColor = 4;
         public int BusyRead = -1, BusyWrite = -1, IgnoredWrite = -1;
+        public int Locked = -1;
+        public Controls ContentControls { get { return new Controls(Locked >= 0); } }
         public bool TrackRevisions = true;
         public bool Closed;
         public Document Paragraphs { get { return this; } }
@@ -69,6 +79,8 @@ public static class AdapterRangeSmoke
             set { startIndex = value; }
         }
         public int End;
+        public Controls ParentContentControl { get { return Start == doc.Locked ? new Controls(true) : null; } }
+        public Controls ContentControls { get { return new Controls(Start < doc.Locked && End > doc.Locked); } }
         public TextRange(Document doc, int start, int end) { this.doc = doc; Find = new Search(this); SetRange(start, end); }
         public TextRange Duplicate { get { return new TextRange(doc, Start, End); } }
         public void SetRange(int start, int end) { Start = start; End = end; }
@@ -139,6 +151,86 @@ public static class AdapterRangeSmoke
         throw new Exception("An incomplete highlight restore must be reported.");
     }
 
+    private static Fields[] ScanPair(WordSearchAdapter adapter)
+    {
+        Fields second = Scan(adapter);
+        second["matchText"] = "甲方";
+        var first = new Fields(second);
+        first["start"] = 2;
+        first["end"] = 4;
+        return new[] { first, second };
+    }
+
+    private static void SetFault(Document doc, int start, int kind)
+    {
+        if (kind == 1) doc.BusyRead = start;
+        if (kind == 2) doc.BusyWrite = start;
+        if (kind == 3) doc.IgnoredWrite = start;
+    }
+
+    private static void CheckPairedFailures()
+    {
+        int cases = 0;
+        foreach (string op in new[] { "clearTempHighlights", "highlightMatches", "annotateMatches", "replaceMatches", "batch" })
+        for (int left = 0; left < 4; left++)
+        for (int right = 0; right < 4; right++)
+        {
+            if (left == right) continue; // One start offset per fault type.
+            foreach (bool rollback in new[] { false, true })
+            foreach (bool sameName in new[] { false, true })
+            foreach (int[] original in new[] { new[] { 0, 3 }, new[] { 4, 0 }, new[] { 3, 4 }, new[] { 4, 3 } })
+            {
+                var a = new Document { FullName = "a.docx", Color = original[0], SecondColor = original[1] };
+                var b = new Document { FullName = sameName ? a.FullName : "b.docx", Color = 8, SecondColor = 9 };
+                var app = new Application { ActiveDocument = a, Open = new[] { a, b } };
+                string text = a.Text;
+                using (var adapter = new WordSearchAdapter(app))
+                {
+                    adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", ScanPair(adapter) } });
+                    SetFault(a, 2, left);
+                    SetFault(a, 5, right);
+                    app.ActiveDocument = b;
+                    app.BusyList = true;
+                    adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", ScanPair(adapter) } });
+                    app.BusyList = false;
+                    app.ActiveDocument = a;
+                    var hits = ScanPair(adapter);
+                    var args = new Fields {
+                        { "matches", hits }, { "replacements", hits },
+                        { "action", new Fields { { "type", "highlight" }, { "color", "red" } } }
+                    };
+                    app.RollBackClear = rollback;
+                    int before = app.Ended;
+                    bool batch = op == "batch";
+                    if (batch) adapter.HandleRpc("doc.beginUndoGroup", new Fields());
+                    try { ExpectRetry(() => adapter.HandleRpc(batch ? "doc.replaceMatches" : "doc." + op, args)); }
+                    catch (Exception ex) { throw new Exception("Failure in " + op + " case " + cases + ": " + ex); }
+                    finally { if (batch) adapter.HandleRpc("doc.endUndoGroup", null); }
+                    app.RollBackClear = false;
+                    a.BusyRead = a.BusyWrite = a.IgnoredWrite = -1;
+                    bool pendingLeft = left != 0 || rollback;
+                    bool pendingRight = right != 0 || rollback;
+                    if (app.Ended != before + 1 || a.Color != (pendingLeft ? 7 : original[0]) ||
+                        a.SecondColor != (pendingRight ? 7 : original[1]) || b.Color != 7 || b.SecondColor != 7)
+                        throw new Exception("Incorrect partial restore in " + op + " case " + cases);
+                    if (!pendingLeft) a.Color = 6;
+                    if (!pendingRight) a.SecondColor = 6;
+                    Func<int> clear = () => (int)((Fields)adapter.HandleRpc("doc.clearTempHighlights", null))["count"];
+                    if (clear() != (pendingLeft && pendingRight ? 2 : 1) || clear() != 0)
+                        throw new Exception("Incorrect retry count in " + op + " case " + cases);
+                    app.ActiveDocument = b;
+                    if (clear() != 2 || a.Color != (pendingLeft ? original[0] : 6) ||
+                        a.SecondColor != (pendingRight ? original[1] : 6) || b.Color != 8 || b.SecondColor != 9 ||
+                        a.Text != text || b.Text != text || !a.TrackRevisions || !b.TrackRevisions || !app.ScreenUpdating)
+                        throw new Exception("Lost text, colors or settings in " + op + " case " + cases);
+                }
+                cases++;
+            }
+        }
+        if (cases != 960) throw new Exception("Incomplete paired failure coverage.");
+        Console.WriteLine("[PASS] 960 paired document failures and retries including permanent annotations.");
+    }
+
     private static void CheckHighlightRetry()
     {
         var a = new Document { FullName = "shared.docx" };
@@ -146,12 +238,10 @@ public static class AdapterRangeSmoke
         var app = new Application { ActiveDocument = a, Open = new[] { a, b } };
         using (var adapter = new WordSearchAdapter(app))
         {
-            Fields second = Scan(adapter);
-            second["matchText"] = "甲方";
-            var first = new Fields(second);
-            first["start"] = 2;
-            first["end"] = 4;
-            var args = new Fields { { "matches", new[] { first, second } } };
+            var pair = ScanPair(adapter);
+            var first = pair[0];
+            var second = pair[1];
+            var args = new Fields { { "matches", pair } };
             adapter.HandleRpc("doc.highlightMatches", args);
             if (a.Color != 7 || a.SecondColor != 7) throw new Exception("Expected two temporary highlights.");
             a.BusyRead = 2;
@@ -211,8 +301,97 @@ public static class AdapterRangeSmoke
             result = (Fields)adapter.HandleRpc("doc.clearTempHighlights", null);
             if ((int)result["count"] != 1 || a.Color != 3 || a.SecondColor != 5)
                 throw new Exception("Clear overwrote a range we never highlighted.");
+
+            // Clear must never undo a later permanent annotation, even if both use the same color.
+            var permanent = new Fields {
+                { "matches", new[] { first, second } },
+                { "action", new Fields { { "type", "highlight" }, { "color", "red" } } }
+            };
+            a.Color = 3;
+            a.SecondColor = 4;
+            adapter.HandleRpc("doc.highlightMatches", args);
+            var stale = new Fields(first);
+            stale["segmentId"] = "stale";
+            permanent["matches"] = new[] { stale };
+            result = (Fields)adapter.HandleRpc("doc.annotateMatches", permanent);
+            if ((int)result["skipped"] != 1 || a.Color != 7 || a.SecondColor != 7)
+                throw new Exception("Stale annotation cleared temporary colors.");
+            permanent["matches"] = new[] { first };
+            a.BusyWrite = 2;
+            ExpectRetry(() => adapter.HandleRpc("doc.annotateMatches", permanent));
+            if (a.Color != 7 || a.SecondColor != 4)
+                throw new Exception("Annotated through an incomplete restore.");
+            a.BusyWrite = -1;
+            result = (Fields)adapter.HandleRpc("doc.annotateMatches", permanent);
+            if ((int)result["count"] != 1 || (int)result["skipped"] != 0)
+                throw new Exception("Expected one permanent color.");
+            result = (Fields)adapter.HandleRpc("doc.clearTempHighlights", null);
+            if ((int)result["count"] != 0 || a.Color != 6 || a.SecondColor != 4)
+                throw new Exception("Clear removed a permanent annotation.");
+            permanent["matches"] = new[] { first, second };
+            a.Color = 3;
+            a.IgnoredWrite = 2;
+            result = (Fields)adapter.HandleRpc("doc.annotateMatches", permanent);
+            if ((int)result["count"] != 1 || (int)result["skipped"] != 1 || a.Color != 3 || a.SecondColor != 6)
+                throw new Exception("Counted a rejected permanent highlight.");
+            a.IgnoredWrite = -1;
+            app.RollBackClear = true;
+            result = (Fields)adapter.HandleRpc("doc.annotateMatches", permanent);
+            app.RollBackClear = false;
+            if ((int)result["count"] != 0 || (int)result["skipped"] != 2 || !a.TrackRevisions || !app.ScreenUpdating)
+                throw new Exception("Counted a rolled-back permanent highlight or left the host settings changed.");
+            a.Color = 3;
+            a.SecondColor = 4;
+            args["color"] = "red";
+            adapter.HandleRpc("doc.highlightMatches", args);
+            adapter.HandleRpc("doc.annotateMatches", permanent);
+            adapter.HandleRpc("doc.clearTempHighlights", null);
+            if (a.Color != 6 || a.SecondColor != 6 || a.Text != unchanged)
+                throw new Exception("Lost a permanent color that matched the temporary one.");
         }
         Console.WriteLine("[PASS] Highlight retry after busy read, rejected write, ignored write, partial restore and undo rollback.");
+        Console.WriteLine("[PASS] Permanent highlight after temporary color, blocked restore, ignored write and rollback.");
+    }
+
+    private static void CheckLockedEdits()
+    {
+        var doc = new Document { FullName = "controls.docx", Locked = 2 };
+        var app = new Application { ActiveDocument = doc, Open = new[] { doc } };
+        using (var adapter = new WordSearchAdapter(app))
+        {
+            var hits = ScanPair(adapter);
+            var first = hits[0];
+            var marked = (Fields)adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", hits } });
+            if ((int)marked["count"] != 1 || doc.Color != 3 || doc.SecondColor != 7)
+                throw new Exception("A temporary highlight touched a locked control.");
+            int before = app.Ended;
+            adapter.HandleRpc("doc.beginUndoGroup", new Fields());
+            try
+            {
+                var result = (Fields)adapter.HandleRpc("doc.replaceMatches", new Fields { { "replacements", hits } });
+                if ((int)result["count"] != 1 || (int)result["skipped"] != 1 || Replace(adapter, first) != 0)
+                    throw new Exception("An edit inside a locked control was counted.");
+            }
+            finally { adapter.HandleRpc("doc.endUndoGroup", null); }
+            if (app.Ended != before + 2 || doc.Text != "\U0001F600甲方+乙方。\r" ||
+                doc.Color != 3 || doc.SecondColor != 4 ||
+                (int)((Fields)adapter.HandleRpc("doc.clearTempHighlights", null))["count"] != 0)
+                throw new Exception("The batch must restore before opening a single text undo group.");
+            doc.Locked = 3;
+            foreach (string type in new[] { "highlight", "bold", "color", "comment" })
+            {
+                var args = new Fields {
+                    { "matches", new[] { first } }, { "action", new Fields { { "type", type }, { "color", "red" } } }
+                };
+                var result = (Fields)adapter.HandleRpc("doc.annotateMatches", args);
+                if ((int)result["count"] != 0 || (int)result["skipped"] != 1 || doc.Color != 3)
+                    throw new Exception("Annotation crossed a locked control.");
+            }
+            if (Replace(adapter, first) != 0) throw new Exception("Replacement crossed a locked control.");
+            doc.Locked = -1;
+            if (Replace(adapter, first) != 1) throw new Exception("A released control is still blocked.");
+        }
+        Console.WriteLine("[PASS] Locked and intersecting controls, independent clear and grouped replacements.");
     }
 
     public static void Run()
@@ -288,5 +467,7 @@ public static class AdapterRangeSmoke
         }
         Console.WriteLine("[PASS] Offline document switching and stale range checks.");
         CheckHighlightRetry();
+        CheckLockedEdits();
+        CheckPairedFailures();
     }
 }

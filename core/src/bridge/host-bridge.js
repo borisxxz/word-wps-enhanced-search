@@ -139,7 +139,9 @@
           }
           resolve({ count: reps.length });
         } else if (method === 'doc.annotateMatches') {
-          resolve({ count: (params && params.matches ? params.matches.length : 0) });
+          var count = params && params.matches ? params.matches.length : 0;
+          if (count && params.action && params.action.type === 'highlight') mockHighlightCount = 0;
+          resolve({ count: count, skipped: 0, remainingHighlights: mockHighlightCount });
         } else if (method === 'storage.setBatch') {
           resolve(updateLocalStorage('es_', params));
         } else if (method === 'storage.get') {

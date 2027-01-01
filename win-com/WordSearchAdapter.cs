@@ -23,6 +23,7 @@ namespace EnhancedSearchAddIn
         private Tuple<string, object> _scannedDocKey;
         private long _scanId;
         private bool _externalUndoActive;
+        private string _batchUndoLabel;
         private Tuple<string, object> _batchDocKey;
 
         private class HighlightSnapshot
@@ -168,7 +169,10 @@ namespace EnhancedSearchAddIn
 
         private void EnsureSameScannedDoc(dynamic doc)
         {
-            if (_scannedDocKey != null && !_scannedDocKey.Equals(GetDocKey(doc)))
+            var key = GetDocKey(doc);
+            if (_batchDocKey != null && !_batchDocKey.Equals(key))
+                throw new InvalidOperationException("当前活动文档已切换，已停止批量操作 / Active document changed; batch stopped.");
+            if (_scannedDocKey != null && !_scannedDocKey.Equals(key))
                 throw new InvalidOperationException("当前活动文档已切换，已阻止写入以避免误改其他文档，请重新搜索。 / Active document changed; please search again.");
         }
 
@@ -763,6 +767,23 @@ namespace EnhancedSearchAddIn
             return new Dictionary<string, object> { { "pages", map } };
         }
 
+        private static object VerifiedRange(dynamic source, int start, int end, string expectedText)
+        {
+            dynamic sub = null;
+            try
+            {
+                sub = source.Duplicate;
+                sub.SetRange(start, end);
+                if (!string.IsNullOrEmpty(expectedText) &&
+                    !string.Equals(Convert.ToString(sub.Text) ?? "", expectedText, StringComparison.Ordinal))
+                    return null;
+                object result = sub;
+                sub = null; // Caller owns the verified range.
+                return result;
+            }
+            finally { ReleaseCom((object)sub); }
+        }
+
         /// Resolves a visible UTF-16 span [start, start+length) within a cached segment Range.
         /// Handles both plain paragraphs (O(1)) AND paragraphs with hyperlinks/fields/hidden text (exact character-walk).
         private dynamic ResolveSubRange(string segmentId, int start, int length, string expectedText = null)
@@ -771,9 +792,16 @@ namespace EnhancedSearchAddIn
             if (!_segmentRanges.TryGetValue(segmentId, out baseRng) || baseRng == null)
                 return null;
 
-            int baseStart = Convert.ToInt32(baseRng.Start);
-            int baseEnd = Convert.ToInt32(baseRng.End);
-            string raw = Convert.ToString(baseRng.Text) ?? "";
+            int baseStart, baseEnd;
+            string raw;
+            try
+            {
+                baseStart = Convert.ToInt32(baseRng.Start);
+                baseEnd = Convert.ToInt32(baseRng.End);
+                raw = Convert.ToString(baseRng.Text) ?? "";
+            }
+            catch (COMException) { return null; }
+            catch (InvalidComObjectException) { return null; }
             string clean = CleanParagraphText(raw);
             int cleanLen = clean.Length;
             if (length <= 0 || start < 0 || length > cleanLen - start) return null;
@@ -792,21 +820,22 @@ namespace EnhancedSearchAddIn
                 int e = Math.Min(baseEnd, baseStart + endVis);
                 if (e > s)
                 {
-                    dynamic sub = baseRng.Duplicate;
-                    sub.SetRange(s, e);
-                    if (string.IsNullOrEmpty(expectedText) || string.Equals(Convert.ToString(sub.Text) ?? "", expectedText, StringComparison.Ordinal))
+                    try
                     {
-                        return sub;
+                        object sub = VerifiedRange((object)baseRng, s, e, expectedText);
+                        if (sub != null) return sub;
                     }
-                    ReleaseCom((object)sub);
+                    catch (COMException) { return null; }
+                    catch (InvalidComObjectException) { return null; }
                 }
             }
 
             // Exact slow path for paragraphs with hyperlinks/fields/hidden text:
             // Walk visible character ranges to map [start, endVis) -> exact story [storyStart, storyEnd)
+            dynamic chars = null;
             try
             {
-                dynamic chars = baseRng.Characters;
+                chars = baseRng.Characters;
                 int cc = Convert.ToInt32(chars.Count);
                 int visIdx = 0;
                 int storyS = -1, storyE = -1;
@@ -831,16 +860,10 @@ namespace EnhancedSearchAddIn
                     finally { ReleaseCom((object)cr); }
                 }
                 if (storyS >= 0 && storyE > storyS)
-                {
-                    dynamic sub = baseRng.Duplicate;
-                    sub.SetRange(storyS, storyE);
-                    string actual = Convert.ToString(sub.Text) ?? "";
-                    if (string.IsNullOrEmpty(expectedText) || string.Equals(actual, expectedText, StringComparison.Ordinal))
-                        return sub;
-                    ReleaseCom((object)sub);
-                }
+                    return VerifiedRange((object)baseRng, storyS, storyE, expectedText);
             }
             catch { }
+            finally { ReleaseCom((object)chars); }
 
             return null;
         }
@@ -911,12 +934,62 @@ namespace EnhancedSearchAddIn
             return null;
         }
 
+        // WPS may roll back every edit in an undo record after a write to
+        // a locked control. Most documents have none, so check once per action.
+        private static bool HasControls(dynamic doc)
+        {
+            dynamic controls = null;
+            try
+            {
+                controls = doc.ContentControls;
+                return controls != null && Convert.ToInt32(controls.Count) > 0;
+            }
+            catch (Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { return false; }
+            catch { return true; }
+            finally { ReleaseCom((object)controls); }
+        }
+
+        private static bool IsLocked(dynamic range)
+        {
+            dynamic parent = null, controls = null;
+            try
+            {
+                // An inner range can have a parent but no child controls. A
+                // crossing range can have child controls but no direct parent.
+                parent = range.ParentContentControl;
+                int depth = 0;
+                while (parent != null)
+                {
+                    if (++depth > 64 || Convert.ToBoolean(parent.LockContents)) return true;
+                    object previous = parent;
+                    parent = parent.ParentContentControl;
+                    ReleaseCom(previous);
+                }
+                controls = range.ContentControls;
+                for (int i = Convert.ToInt32(controls.Count); i > 0; i--)
+                {
+                    dynamic item = controls.Item(i);
+                    try { if (Convert.ToBoolean(item.LockContents)) return true; }
+                    finally { ReleaseCom((object)item); }
+                }
+                return false;
+            }
+            catch { return true; } // A control was present but its state could not be verified.
+            finally
+            {
+                ReleaseCom((object)parent);
+                ReleaseCom((object)controls);
+            }
+        }
+
         private object HighlightMatches(Dictionary<string, object> p)
         {
             dynamic doc = GetActiveDocument();
             EnsureSameScannedDoc(doc);
             EnsureWritableDocument(doc);
             ClearTempHighlights();
+            EnsureSameScannedDoc(GetActiveDocument());
+            bool checkLocks = HasControls((object)doc);
             int hlIndex = NameToHighlightIndex(GetStr(p, "color", "yellow"));
             var matches = p != null && p.ContainsKey("matches") ? p["matches"] as IEnumerable : null;
             if (matches == null) return new Dictionary<string, object> { { "count", 0 } };
@@ -939,6 +1012,7 @@ namespace EnhancedSearchAddIn
                     if (sub == null) continue;
                     try
                     {
+                        if (checkLocks && IsLocked((object)sub)) continue;
                         int? original = ReadHighlight((object)sub);
                         if (!original.HasValue) continue;
                         var snap = new HighlightSnapshot {
@@ -1027,6 +1101,7 @@ namespace EnhancedSearchAddIn
             var owned = _tempHighlights.FindAll(snap => snap.DocumentKey.Equals(docKey));
             if (owned.Count == 0) return new Dictionary<string, object> { { "count", 0 } };
             EnsureWritableDocument(doc);
+            bool checkLocks = HasControls((object)doc);
             bool prevUpdate = true;
             bool prevTrack = false;
             bool undoStarted = false;
@@ -1039,7 +1114,8 @@ namespace EnhancedSearchAddIn
                 {
                     try
                     {
-                        if (snap.Range.Start != null) snap.Range.HighlightColorIndex = snap.OriginalHighlight;
+                        if (snap.Range.Start != null && !(checkLocks && IsLocked((object)snap.Range)))
+                            snap.Range.HighlightColorIndex = snap.OriginalHighlight;
                     }
                     catch { } // Confirm the final color after the undo record closes.
                 }
@@ -1070,13 +1146,10 @@ namespace EnhancedSearchAddIn
 
         private object BeginUndoGroup(Dictionary<string, object> p)
         {
-            // Bind the batch even on hosts where a custom undo record isn't supported.
+            // Bind now. The first replacement opens the text undo record
+            // after clearing temporary colors in their own record.
             _batchDocKey = GetDocKey(GetActiveDocument());
-            string label = GetStr(p, "label", "增强搜索批量操作");
-            if (!_externalUndoActive)
-            {
-                try { _app.UndoRecord.StartCustomRecord(label); _externalUndoActive = true; } catch { }
-            }
+            _batchUndoLabel = GetStr(p, "label", "增强搜索批量操作");
             return new Dictionary<string, object> { { "ok", true } };
         }
 
@@ -1092,6 +1165,7 @@ namespace EnhancedSearchAddIn
         private object EndUndoGroup()
         {
             _batchDocKey = null;
+            _batchUndoLabel = null;
             FinishBatchUndo();
             return new Dictionary<string, object> { { "ok", true } };
         }
@@ -1107,9 +1181,6 @@ namespace EnhancedSearchAddIn
             bool clearHl = GetBool(p, "clearTempHighlights", true);
             if (reps == null) return new Dictionary<string, object> { { "count", 0 }, { "skipped", 0 } };
 
-            // Clear stale temp highlights first so replaced ranges aren't left half-highlighted
-            if (clearHl && _tempHighlights.Count > 0) ClearTempHighlights();
-
             // Collect and defensively sort by (segmentId, start DESC) so edits never shift earlier offsets
             var list = new List<Dictionary<string, object>>();
             foreach (object itemObj in reps)
@@ -1123,11 +1194,24 @@ namespace EnhancedSearchAddIn
                 if (cmp != 0) return cmp;
                 return GetInt(b, "start").CompareTo(GetInt(a, "start"));
             });
+            if (list.Count == 0) return new Dictionary<string, object> { { "count", 0 }, { "skipped", 0 } };
+            if (clearHl && _tempHighlights.Count > 0) ClearTempHighlights();
+            EnsureSameScannedDoc(GetActiveDocument());
+            bool checkLocks = HasControls((object)doc);
 
             bool undoStarted = false;
             bool prevTrack = false;
             try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
-            try { if (!_externalUndoActive) { _app.UndoRecord.StartCustomRecord(undoLabel); undoStarted = true; } } catch { }
+            try
+            {
+                if (!_externalUndoActive)
+                {
+                    _app.UndoRecord.StartCustomRecord(_batchUndoLabel ?? undoLabel);
+                    if (_batchDocKey != null) _externalUndoActive = true;
+                    else undoStarted = true;
+                }
+            }
+            catch { }
             bool prevUpdate = true;
             try { prevUpdate = Convert.ToBoolean(_app.ScreenUpdating); _app.ScreenUpdating = false; } catch { }
 
@@ -1149,6 +1233,7 @@ namespace EnhancedSearchAddIn
                         if (sub == null) { skipped++; continue; }
                         try
                         {
+                            if (checkLocks && IsLocked((object)sub)) { skipped++; continue; }
                             // Double-check live text matches oldText before mutating to prevent stale-offset corruption
                             if (!string.IsNullOrEmpty(oldText))
                             {
@@ -1190,30 +1275,64 @@ namespace EnhancedSearchAddIn
             if (matches == null || action == null) return new Dictionary<string, object> { { "count", 0 }, { "skipped", 0 } };
 
             string type = GetStr(action, "type");
+            bool checkLocks = HasControls((object)doc);
             // Pre-resolve valid targets BEFORE StartCustomRecord so WPS never sees an E_FAIL inside UndoRecord!
             var targets = new List<dynamic>();
             int skipped = 0;
-            foreach (object itemObj in matches)
+            try
             {
-                var item = itemObj as Dictionary<string, object>;
-                if (item == null) continue;
-                string expected = GetStr(item, "matchText", "");
-                dynamic sub = ResolveSubRange(GetStr(item, "segmentId"), GetInt(item, "start"), GetInt(item, "length"), string.IsNullOrEmpty(expected) ? null : expected);
-                if (sub == null) { skipped++; continue; }
-                if (type == "comment")
+                foreach (object itemObj in matches)
                 {
-                    int st = 1;
-                    try { st = Convert.ToInt32(sub.StoryType); } catch { }
-                    if (st != 1) // Word/WPS only allows Comments in MainTextStory (1)
+                    var item = itemObj as Dictionary<string, object>;
+                    if (item == null) continue;
+                    string expected = GetStr(item, "matchText", "");
+                    dynamic sub = ResolveSubRange(GetStr(item, "segmentId"), GetInt(item, "start"), GetInt(item, "length"), string.IsNullOrEmpty(expected) ? null : expected);
+                    if (sub == null) { skipped++; continue; }
+                    if (checkLocks && IsLocked((object)sub))
                     {
                         ReleaseCom((object)sub);
                         skipped++;
                         continue;
                     }
+                    if (type == "comment")
+                    {
+                        int st = 1;
+                        try { st = Convert.ToInt32(sub.StoryType); } catch { }
+                        if (st != 1) // Word/WPS only allows Comments in MainTextStory (1)
+                        {
+                            ReleaseCom((object)sub);
+                            skipped++;
+                            continue;
+                        }
+                    }
+                    targets.Add(sub);
                 }
-                targets.Add(sub);
-            }
 
+                // Don't clear on a stale request. Finish the restore in a separate
+                // undo record before the permanent color can replace it.
+                if (type == "highlight" && targets.Count > 0 && _tempHighlights.Count > 0)
+                {
+                    EnsureSameScannedDoc(GetActiveDocument());
+                    ClearTempHighlights();
+                }
+                int count = 0;
+                if (targets.Count > 0)
+                {
+                    EnsureSameScannedDoc(GetActiveDocument());
+                    count = ApplyAnnotations((object)doc, targets, type, action);
+                }
+                skipped += targets.Count - count;
+                return new Dictionary<string, object> { { "count", count }, { "skipped", skipped } };
+            }
+            finally
+            {
+                foreach (object sub in targets) ReleaseCom(sub);
+            }
+        }
+
+        private int ApplyAnnotations(dynamic doc, List<dynamic> targets, string type, Dictionary<string, object> action)
+        {
+            int color = type == "highlight" ? NameToHighlightIndex(GetStr(action, "color", "yellow")) : 0;
             bool undoStarted = false;
             bool prevTrack = false;
             try { prevTrack = Convert.ToBoolean(doc.TrackRevisions); if (prevTrack) doc.TrackRevisions = false; } catch { }
@@ -1230,16 +1349,14 @@ namespace EnhancedSearchAddIn
                     {
                         if (type == "bold") sub.Font.Bold = 1;
                         else if (type == "color") sub.Font.Color = HexToWordColor(GetStr(action, "color", "#DC2626"));
-                        else if (type == "highlight") sub.HighlightColorIndex = NameToHighlightIndex(GetStr(action, "color", "yellow"));
+                        else if (type == "highlight") sub.HighlightColorIndex = color;
                         else if (type == "comment") doc.Comments.Add(sub, GetStr(action, "comment", "Reviewed"));
                         count++;
                     }
                     catch (Exception ex)
                     {
                         DiagLog.Warn("WordSearchAdapter", "Annotate item failed: " + ex.Message);
-                        skipped++;
                     }
-                    finally { ReleaseCom((object)sub); }
                 }
             }
             finally
@@ -1248,7 +1365,14 @@ namespace EnhancedSearchAddIn
                 if (undoStarted) { try { _app.UndoRecord.EndCustomRecord(); } catch { } }
                 if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
             }
-            return new Dictionary<string, object> { { "count", count }, { "skipped", skipped } };
+            // WPS can silently roll back neighboring writes at EndCustomRecord.
+            if (type == "highlight")
+            {
+                count = 0;
+                foreach (object sub in targets)
+                    if (ReadHighlight(sub) == color) count++;
+            }
+            return count;
         }
 
         // A docked pane can outlive a document tab. A pending focus request

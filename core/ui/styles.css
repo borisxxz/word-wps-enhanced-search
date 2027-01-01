@@ -184,6 +184,7 @@ details.fold[open] summary { margin-bottom: 7px; }
   text-align: center; color: var(--text-muted); padding: 18px 10px; font-size: 12px;
   border: 1px dashed var(--border); border-radius: 6px; background: var(--surface-alt);
 }
+#batchSummary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .report-box {
   background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px;
   padding: 8px; font-family: var(--mono); font-size: 12px; color: var(--text);
@@ -284,13 +285,18 @@ details.fold[open] summary { margin-bottom: 7px; }
 input[type="checkbox"] { accent-color: var(--primary); }
 input[type="text"], input[type="number"], textarea, select { border-color: var(--text-muted); }
 .result-item:focus-visible, .batch-preview-item:focus-visible, summary:focus-visible, .tab-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-#btnSavePreset { flex: none; white-space: nowrap; }
+/* Give the text field the remaining width after its action button. */
+.row > input[type="text"] { flex: 1; }
+.row > input[type="text"] + .btn, #btnSavePreset { flex: none; white-space: nowrap; }
 #resultsCount { color: var(--primary); font-weight: 700; }
 #txtQuery { font-size: 14px; line-height: 1.5; }
 @media (max-width: 430px) {
   .mode-pills { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tab-btn { padding: 8px 2px; }
   .tabs { padding: 0; gap: 0; }
+}
+@media (max-width: 340px) {
+  #pane-extract .btn { padding-inline: 4px; }
 }
 @media (max-width: 300px) {
   .search-actions { gap: 4px; }

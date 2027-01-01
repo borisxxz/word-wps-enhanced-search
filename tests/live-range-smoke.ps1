@@ -200,16 +200,40 @@ function Test-LockedHighlights {
             $hits = @(Find-TestHits 'body' 'AA')
             $hl = Invoke-Document highlightMatches @{ matches = $hits; color = 'yellow' }
             $after = $a.Range(($end - 2), $end).HighlightColorIndex
-            $applied = if ($after -eq 7) { 1 } else { 0 }
-            Assert-RangeCheck ($one.HighlightColorIndex -eq 3 -and $after -in 4,7 -and $hl['count'] -eq $applied) 'Counted a rolled-back highlight.'
+            Assert-RangeCheck ($one.HighlightColorIndex -eq 3 -and $after -eq 7 -and $hl['count'] -eq 1) 'Did not skip the locked hit.'
         } finally { $cc.LockContents = $false }
-        if (!$applied) { $two.HighlightColorIndex = 6 }
-        $expected = if ($applied) { 4 } else { 6 }
         $result = Invoke-Document clearTempHighlights
-        Assert-RangeCheck ($result['count'] -eq $applied -and $one.HighlightColorIndex -eq 3 -and
-            $two.HighlightColorIndex -eq $expected -and $a.Content.Text -ceq $body) 'Clear modified an unhighlighted hit.'
-        Write-Host "[$HostApp] PASS confirmed $applied highlights with a locked hit, final 3/$expected"
-        foreach ($mode in 'Esc','Batch') {
+        Assert-RangeCheck ($result['count'] -eq 1 -and $one.HighlightColorIndex -eq 3 -and
+            $two.HighlightColorIndex -eq 4 -and $a.Content.Text -ceq $body) 'Clear modified an unhighlighted hit.'
+        Write-Host "[$HostApp] PASS confirmed one editable highlight with a locked hit, final 3/4"
+        $action = [Collections.Generic.Dictionary[string,object]]::new()
+        $action['type'] = 'highlight'
+        $action['color'] = 'red'
+        $one.HighlightColorIndex = 3
+        $two.HighlightColorIndex = 4
+        $hits = @(Find-TestHits 'body' 'AA')
+        $hl = Invoke-Document highlightMatches @{ matches = $hits; color = 'yellow' }
+        Assert-RangeCheck ($hl['count'] -eq 2 -and $one.HighlightColorIndex -eq 7 -and
+            $two.HighlightColorIndex -eq 7) 'Missing temporary highlights before annotation.'
+        $result = Invoke-Document annotateMatches @{ matches = $hits; action = $action }
+        $clear = Invoke-Document clearTempHighlights
+        Assert-RangeCheck ($result['count'] -eq 2 -and $result['skipped'] -eq 0 -and $clear['count'] -eq 0 -and
+            $one.HighlightColorIndex -eq 6 -and $two.HighlightColorIndex -eq 6 -and
+            $a.Content.Text -ceq $body) 'Clear removed a permanent color.'
+        Write-Host "[$HostApp] PASS temporary 7/7 to permanent 6/6, nothing left to clear"
+        $one.HighlightColorIndex = 3
+        $two.HighlightColorIndex = 4
+        $cc.LockContents = $true
+        try {
+            $hits = @(Find-TestHits 'body' 'AA')
+            $result = Invoke-Document annotateMatches @{ matches = $hits; action = $action }
+            $after = $a.Range(($end - 2), $end).HighlightColorIndex
+            Assert-RangeCheck ($one.HighlightColorIndex -eq 3 -and $after -eq 6 -and
+                $result['count'] -eq 1 -and $result['skipped'] -eq 1 -and
+                $a.Content.Text -ceq $body) 'Expected one permanent color outside the locked hit.'
+            Write-Host "[$HostApp] PASS locked permanent color, confirmed 1, skipped 1, final 3/6"
+        } finally { $cc.LockContents = $false }
+        foreach ($mode in 'Esc','Permanent','Batch') {
             $one.HighlightColorIndex = 3
             $two.HighlightColorIndex = 4
             $hits = @(Find-TestHits 'body' 'AA')
@@ -222,14 +246,19 @@ function Test-LockedHighlights {
                     Assert-RangeCheck ([IsolatedInput]::Escape($editor,$false) -and
                         $status.AccessibleName -match '重试清除|Retry Clear') 'Esc did not report an incomplete restore.'
                 } else {
-                    Invoke-Document beginUndoGroup @{ label = 'Locked highlight test' } | Out-Null
+                    if ($mode -eq 'Batch') { Invoke-Document beginUndoGroup @{ label = 'Locked highlight test' } | Out-Null }
                     $rejected = $false
-                    try { Test-Replacement $hits[1] 'ZZ' 1 }
-                    catch {
+                    try {
+                        if ($mode -eq 'Permanent') {
+                            Invoke-Document annotateMatches @{ matches = $hits; action = $action } | Out-Null
+                        } else { Test-Replacement $hits[1] 'ZZ' 1 }
+                    } catch {
                         if ($_.Exception.Message -notmatch 'highlights remain') { throw }
                         $rejected = $true
-                    } finally { Invoke-Document endUndoGroup | Out-Null }
-                    Assert-RangeCheck $rejected 'A batch continued after a failed restore.'
+                    } finally {
+                        if ($mode -eq 'Batch') { Invoke-Document endUndoGroup | Out-Null }
+                    }
+                    Assert-RangeCheck $rejected "$mode continued after a failed restore."
                 }
                 # Word can keep the successful write. WPS can roll it back at EndCustomRecord.
                 $after = $a.Range(($end - 2), $end).HighlightColorIndex
@@ -244,6 +273,50 @@ function Test-LockedHighlights {
             Assert-RangeCheck (![IsolatedInput]::Escape($editor,$false)) 'Retry retained completed highlights.'
             Write-Host "[$HostApp] PASS $mode locked highlight retry, after lock 7/$after, final 3/$expected"
         }
+        # Keep the control locked for all rules. Only the second hit is editable.
+        $one.HighlightColorIndex = 3
+        $two.HighlightColorIndex = 4
+        $hits = @(Find-TestHits body 'AA')
+        $hl = Invoke-Document highlightMatches @{ matches = @($hits[1]); color = 'yellow' }
+        Assert-RangeCheck ($hl['count'] -eq 1 -and $two.HighlightColorIndex -eq 7) 'Missing editable hit.'
+        $cc.LockContents = $true
+        try {
+            Invoke-Document beginUndoGroup @{ label = 'Enhanced Search undo test' } | Out-Null
+            try {
+                Test-Replacement @(Find-TestHits body 'AA') 'BB' 1 1
+                Test-Replacement @(Find-TestHits body 'BB') 'CC' 1
+                Test-Replacement @(Find-TestHits body 'AA') 'ZZ' 0 1
+            } finally { Invoke-Document endUndoGroup | Out-Null }
+            $clear = Invoke-Document clearTempHighlights
+            Assert-RangeCheck ($a.Content.Text -ceq "AAxxCC`r" -and $cc.Range.HighlightColorIndex -eq 3 -and
+                $a.Range(($end - 2),$end).HighlightColorIndex -eq 4 -and $clear['count'] -eq 0) 'A locked hit canceled an earlier rule.'
+            Assert-RangeCheck (!$app.Visible -and $app.Documents.Count -eq 2 -and
+                $app.ActiveDocument.FullName -eq $pathA) 'Lost fixture before undo.'
+            $steps = 1
+            [void]$a.Undo([ref]$steps)
+            Assert-RangeCheck ($a.Content.Text -ceq $body -and $cc.Range.HighlightColorIndex -eq 3 -and
+                $a.Range(($end - 2),$end).HighlightColorIndex -eq 4) 'Undo should restore the text without temporary color.'
+            Write-Host "[$HostApp] PASS two edits, locked hit skipped, one undo, final colors 3/4"
+
+            $hits = @(Find-TestHits body 'AA')
+            foreach ($kind in 'bold','color','comment') {
+                $action['type'] = $kind
+                $action['color'] = '#DC2626'
+                $action['comment'] = 'Sample'
+                $result = Invoke-Document annotateMatches @{ matches = $hits; action = $action }
+                Assert-RangeCheck ($result['count'] -eq 1 -and $result['skipped'] -eq 1) "Expected one editable hit for $kind."
+                if ($kind -eq 'bold') {
+                    Assert-RangeCheck ($a.Range(($end - 2),$end).Font.Bold -and !$cc.Range.Font.Bold) 'Wrong bold range.'
+                } elseif ($kind -eq 'color') {
+                    Assert-RangeCheck ($a.Range(($end - 2),$end).Font.Color -eq 2500316 -and
+                        $cc.Range.Font.Color -ne 2500316) 'Wrong text color.'
+                } else {
+                    Assert-RangeCheck ($a.Comments.Count -eq 1 -and $a.Comments.Item(1).Scope.Text -ceq 'AA') 'Missing comment.'
+                    $a.Comments.Item(1).Delete()
+                }
+            }
+            Write-Host "[$HostApp] PASS locked hit, bold, text color and comment on editable hit"
+        } finally { $cc.LockContents = $false }
     } finally {
         $pane.Dispose()
         $cc.Delete($false)
