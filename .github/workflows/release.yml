@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.2.0)"
+        description: "Existing release tag (vMAJOR.MINOR.PATCH)"
         required: true
 
 permissions:
@@ -15,13 +15,22 @@ permissions:
 
 jobs:
   build-and-release:
-    name: Build Universal Setup.exe & Publish GitHub Release
+    name: Build Windows & WPS JS packages and publish GitHub Release
     runs-on: windows-latest
     outputs:
-      tag: ${{ steps.build.outputs.tag }}
-      ver: ${{ steps.build.outputs.ver }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
+      - name: Validate the requested release tag
+        id: version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '\Av\d+\.\d+\.\d+\z') { throw "Expected a version tag, e.g. v1.3.0" }
+          "tag=$env:RELEASE_TAG" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
@@ -36,38 +45,34 @@ jobs:
         run: cargo test --locked
       - name: Run JS core tests
         run: node --test tests/search-engine.test.js
-      - name: Build universal x64 + x86 binaries & GUI Setup.exe
-        id: build
+      - name: Build and verify release assets
         shell: pwsh
-        run: |
-          $tag = "${{ inputs.tag || github.ref_name }}"
-          $ver = $tag.TrimStart('v')
-          $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          .\build.ps1 -RequireX86
-          .\tests\native-arch-smoke.ps1 -RequireX86
-          .\installers\gui-setup\build-installer.ps1 -Version $ver -SkipCoreBuild
-          $exe = Get-Item "dist\WordEnhancedSearch-Setup-v$ver.exe"
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $($exe.Name)" | Out-File -Encoding ascii "dist\SHA256SUMS.txt"
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "ver=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-      - name: Stage release artifacts for cross-platform mirroring
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: .\build-release.ps1 -Version ($env:RELEASE_TAG.Substring(1))
+      - name: Stage public files for mirroring
         uses: actions/upload-artifact@v4
         with:
           name: release-assets
           path: |
-            dist/WordEnhancedSearch-Setup-v*.exe
-            dist/SHA256SUMS.txt
+            dist/release-${{ steps.version.outputs.tag }}/WordEnhancedSearch-Setup-${{ steps.version.outputs.tag }}.exe
+            dist/release-${{ steps.version.outputs.tag }}/WordEnhancedSearch-WPS-JS-${{ steps.version.outputs.tag }}.zip
+            dist/release-${{ steps.version.outputs.tag }}/Release-${{ steps.version.outputs.tag }}.md
+            dist/release-${{ steps.version.outputs.tag }}/SHA256SUMS.txt
+          if-no-files-found: error
           retention-days: 1
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.build.outputs.tag }}
-          name: "${{ steps.build.outputs.tag }} - Enhanced Search for Word & WPS (x64 + x86)"
-          generate_release_notes: true
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "${{ steps.version.outputs.tag }} - Enhanced Search for Word & WPS"
+          body_path: docs/releases/${{ steps.version.outputs.tag }}.md
+          fail_on_unmatched_files: true
           files: |
-            dist/WordEnhancedSearch-Setup-v*.exe
-            dist/SHA256SUMS.txt
+            dist/release-${{ steps.version.outputs.tag }}/WordEnhancedSearch-Setup-${{ steps.version.outputs.tag }}.exe
+            dist/release-${{ steps.version.outputs.tag }}/WordEnhancedSearch-WPS-JS-${{ steps.version.outputs.tag }}.zip
+            dist/release-${{ steps.version.outputs.tag }}/Release-${{ steps.version.outputs.tag }}.md
+            dist/release-${{ steps.version.outputs.tag }}/SHA256SUMS.txt
 
   mirror-to-cnb:
     name: Mirror Code, Tag & Release Assets to CNB
@@ -77,6 +82,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: refs/tags/${{ needs.build-and-release.outputs.tag }}
       - uses: actions/download-artifact@v4
         with:
           name: release-assets
@@ -86,7 +92,6 @@ jobs:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           CNB_REPO: ${{ vars.CNB_REPO || 'boris007/word-wps-enhanced-search' }}
           RELEASE_TAG: ${{ needs.build-and-release.outputs.tag }}
-          RELEASE_VER: ${{ needs.build-and-release.outputs.ver }}
         run: |
           set -euo pipefail
           if [ -z "${CNB_TOKEN:-}" ]; then
@@ -94,6 +99,7 @@ jobs:
             exit 0
           fi
 
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
           # 1. Mirror branch & release tag to CNB using HTTP askpass (never leaks token in URL/logs)
           cat <<'EOF' > /tmp/cnb-askpass.sh
           #!/bin/sh
@@ -106,7 +112,7 @@ jobs:
           export GIT_ASKPASS=/tmp/cnb-askpass.sh
           export GIT_TERMINAL_PROMPT=0
           git push "https://cnb.cool/${CNB_REPO}.git" "HEAD:refs/heads/main"
-          git push "https://cnb.cool/${CNB_REPO}.git" "refs/tags/${RELEASE_TAG}" --force
+          git push "https://cnb.cool/${CNB_REPO}.git" "refs/tags/${RELEASE_TAG}"
 
           # 2. Create or fetch CNB Release via OpenAPI and upload exact GitHub Release assets
           python3 - <<'PY'
@@ -115,12 +121,9 @@ jobs:
           token = os.environ["CNB_TOKEN"]
           repo = os.environ["CNB_REPO"]
           tag = os.environ["RELEASE_TAG"]
-          title = f"{tag} - Enhanced Search for Word & WPS (x64 + x86)"
-          body = (
-              f"## Enhanced Search for Word & WPS {tag}（x64 + x86 通用版）\n\n"
-              f"由 GitHub Actions 自动构建并校验同步至 CNB，内置 64/32 位 MSVC 静态链接 Rust 原生核心。\n"
-              f"请下载下方 `.exe` 安装向导并可对照 `SHA256SUMS.txt` 校验。\n"
-          )
+          title = f"{tag} - Enhanced Search for Word & WPS"
+          with open(f"release-assets/Release-{tag}.md", encoding="utf-8") as notes:
+              body = notes.read()
           api = "https://api.cnb.cool"
           headers = {
               "Authorization": f"Bearer {token}",
@@ -152,7 +155,8 @@ jobs:
           rel_id = str(rel["id"])
           print(f"CNB Release ready: id={rel_id}")
 
-          for fname in sorted(os.listdir("release-assets")):
+          for fname in (f"WordEnhancedSearch-Setup-{tag}.exe", f"WordEnhancedSearch-WPS-JS-{tag}.zip",
+                        f"Release-{tag}.md", "SHA256SUMS.txt"):
               fpath = os.path.join("release-assets", fname)
               size = os.path.getsize(fpath)
               up_payload = json.dumps({"asset_name": fname, "size": size, "overwrite": True}).encode("utf-8")

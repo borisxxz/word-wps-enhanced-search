@@ -1,7 +1,19 @@
 ﻿#Requires -Version 5.1
 # Exercise the Windows JS installer only inside a new, temporary roaming profile.
+param([string]$PackageRoot = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
-$entryPoint = Join-Path (Split-Path -Parent $PSScriptRoot) 'installers\install-wps-js.ps1'
+$entryPoint = (Resolve-Path -LiteralPath (Join-Path $PackageRoot 'installers\install-wps-js.ps1')).ProviderPath
+if ($PSBoundParameters.ContainsKey('PackageRoot')) {
+    $reference = Split-Path -Parent $PSScriptRoot
+    $paths = @('installers\install-wps-js.ps1','installers\wps-files.txt')
+    $paths += [IO.File]::ReadAllLines((Join-Path $reference 'installers\wps-files.txt')) | ForEach-Object { "dist\wps-js\EnhancedSearch_1.0.0\$_" }
+    foreach ($path in $paths) {
+        if ((Get-FileHash -LiteralPath (Join-Path $reference $path)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $PackageRoot $path)).Hash) {
+            throw "WPS package differs from the test build: $path"
+        }
+    }
+    Write-Host 'PASS Windows JS installer and payload match this build'
+}
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $name = 'es_js_test_' + [guid]::NewGuid().ToString('N')
 $root = (New-Item -ItemType Directory -Path (Join-Path $temp $name)).FullName

@@ -5,6 +5,8 @@
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
+. (Join-Path $root 'installers\build-common.ps1')
+$version = Get-EnhancedSearchVersion
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 
 $inet = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
@@ -20,19 +22,28 @@ if ($inet.ProxyEnable -eq 1 -and $inet.ProxyServer) {
 $distWin = Join-Path $root "dist\win-com"
 $distWps = Join-Path $root "dist\wps-js\EnhancedSearch_1.0.0"
 
-New-Item -ItemType Directory -Force -Path (Join-Path $distWin "native\x64"), $distWps | Out-Null
-Get-ChildItem -Path $distWin -Filter "*.old.*" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
-    try { Remove-Item -Force $_.FullName -ErrorAction Stop } catch {}
-}
+foreach ($dir in $distWin, $distWps) { Assert-BuildPath $root $dir }
 
 # 1. Build Rust core cdylib (x64 + optional/required x86 for 32-bit Word/WPS)
 $rustDir = Join-Path $root "rust-core"
+$targetDir = Join-Path $rustDir 'target'
 $x86Target = $null
 if (-not $SkipRustBuild) {
     Write-Host "[Plugin 1] Building Rust core (release x64) ..."
-    Push-Location $rustDir
+    $originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
+    Push-Location -LiteralPath $rustDir
     try {
-        cargo build --release
+        # Rust panics can retain file!() paths even after stripping symbols.
+        # Cargo's encoded format keeps paths with spaces in a single argument.
+        $flags = @()
+        if ($originalFlags) { $flags += $originalFlags }
+        elseif ($env:RUSTFLAGS) { $flags += @($env:RUSTFLAGS -split '\s+' | Where-Object { $_ }) }
+        if ($env:USERPROFILE) { $flags += "--remap-path-prefix=$env:USERPROFILE=/user" }
+        if ($env:CARGO_HOME) { $flags += "--remap-path-prefix=$env:CARGO_HOME=/cargo" }
+        if ($env:RUSTUP_HOME) { $flags += "--remap-path-prefix=$env:RUSTUP_HOME=/rustup" }
+        $flags += "--remap-path-prefix=$root=/project"
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
+        cargo build --locked --release --target-dir $targetDir
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed: $LASTEXITCODE" }
 
         $installedTargets = ""
@@ -45,63 +56,76 @@ if (-not $SkipRustBuild) {
 
         if ($x86Target) {
             Write-Host "[Plugin 1] Building Rust core (release x86 via $x86Target) ..."
-            cargo build --release --target $x86Target
+            cargo build --locked --release --target-dir $targetDir --target $x86Target
             if ($LASTEXITCODE -ne 0) {
                 if ($RequireX86) { throw "x86 Rust build ($x86Target) failed ($LASTEXITCODE)" }
+                $x86Target = $null
                 Write-Warning "[Plugin 1] Optional x86 Rust build failed ($LASTEXITCODE); continuing with x64 only."
             }
         } elseif ($RequireX86) {
             throw "RequireX86 was specified, but no usable 32-bit Rust target (i686-pc-windows-msvc or i686-pc-windows-gnu + i686-w64-mingw32-gcc) was found."
         }
     } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags
         Pop-Location
     }
 }
 
-$rustDll = Join-Path $rustDir "target\release\enhanced_search_core.dll"
-if (-not (Test-Path $rustDll)) { throw "Missing Rust DLL: $rustDll" }
-$destRustDll = Join-Path $distWin "native\x64\enhanced_search_core.dll"
-if ((-not $SkipRustBuild) -or (-not (Test-Path $destRustDll))) {
-    try {
-        Copy-Item -Force $rustDll $destRustDll
-    } catch {
-        Move-Item -Force $destRustDll ($destRustDll + ".old." + [Guid]::NewGuid().ToString("N").Substring(0, 6))
-        Copy-Item -Force $rustDll $destRustDll
+# SkipRustBuild reuses Cargo artifacts, never an older DLL already in dist.
+$rustDll = Join-Path $targetDir 'release\enhanced_search_core.dll'
+if (!(Test-Path -LiteralPath $rustDll -PathType Leaf)) { throw "Missing Rust DLL: $rustDll" }
+if ($SkipRustBuild) {
+    foreach ($target in 'i686-pc-windows-msvc','i686-pc-windows-gnu') {
+        if (Test-Path -LiteralPath (Join-Path $targetDir "$target\release\enhanced_search_core.dll") -PathType Leaf) {
+            $x86Target = $target
+            break
+        }
     }
 }
-
-$rust32Candidates = @(
-    (Join-Path $rustDir "target\i686-pc-windows-msvc\release\enhanced_search_core.dll"),
-    (Join-Path $rustDir "target\i686-pc-windows-gnu\release\enhanced_search_core.dll")
-)
-$rust32Dll = $rust32Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-if ($rust32Dll) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $distWin "native\x86") | Out-Null
-    Copy-Item -Force $rust32Dll (Join-Path $distWin "native\x86\enhanced_search_core.dll")
+$native = [ordered]@{ x64 = $rustDll }
+if ($x86Target) {
+    $native.x86 = Join-Path $targetDir "$x86Target\release\enhanced_search_core.dll"
+} elseif ($RequireX86) {
+    throw "Missing required x86 Rust DLL in $targetDir"
+} elseif (Test-Path -LiteralPath (Join-Path $distWin 'native\x86\enhanced_search_core.dll')) {
+    throw 'An old x86 DLL is present in dist. Rebuild the x86 target or move the outdated DLL before building x64 only.'
+}
+foreach ($arch in $native.Keys) {
+    $source = $native[$arch]
+    $destination = Join-Path $distWin "native\$arch\enhanced_search_core.dll"
+    Assert-BuildPath $root $destination
+    $digest = (Get-FileHash -LiteralPath $source).Hash
+    if ((Test-Path -LiteralPath $destination) -and (Get-FileHash -LiteralPath $destination).Hash -eq $digest) { continue }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+    Copy-Item -LiteralPath $source -Destination $destination -Force
+    if ((Get-FileHash -LiteralPath $destination).Hash -ne $digest) { throw "Copy failed for $arch" }
 }
 
 # 2. Compile zero-browser WinForms COM Add-in (auto-discover all win-com\*.cs)
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-if (-not (Test-Path $csc)) { $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
+$csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path $csc)) { $csc = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
 if (-not (Test-Path $csc)) { throw "Could not locate .NET Framework 4.x csc.exe" }
 
 $outDll = Join-Path $distWin "EnhancedSearchAddIn.dll"
-if (Test-Path $outDll) {
+Assert-BuildPath $root $outDll
+if (Test-Path -LiteralPath $outDll) {
     try {
         [IO.File]::OpenWrite($outDll).Close()
     } catch {
         $bak = $outDll + ".old." + [Guid]::NewGuid().ToString("N").Substring(0, 6)
         Write-Host "[Plugin 1] Host currently holds $outDll; staging previous file to $(Split-Path -Leaf $bak)"
-        Move-Item -Force $outDll $bak
+        Assert-BuildPath $root $bak
+        Move-Item -LiteralPath $outDll -Destination $bak
     }
 }
 
-$csFiles = @(Get-ChildItem -Path (Join-Path $root "win-com") -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName })
+$csFiles = @(Get-ChildItem -LiteralPath (Join-Path $root "win-com") -File -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName })
 if ($csFiles.Count -eq 0) { throw "No C# source files found under win-com\" }
 
 Write-Host "[Plugin 1] Compiling zero-browser WinForms COM shell ($($csFiles.Count) files): $outDll ..."
 $args = @(
     "/nologo",
+    "/codepage:65001",
     "/target:library",
     "/platform:anycpu",
     "/optimize+",
@@ -117,23 +141,24 @@ $args = @(
 & $csc @args
 if ($LASTEXITCODE -ne 0) { throw "csc.exe failed with exit code $LASTEXITCODE" }
 
-# 3. Assemble macOS/Linux WPS JSAPI offline package (clean core/ to avoid nested core/core/)
-$destCore = Join-Path $distWps "core"
-if (Test-Path $destCore) { Remove-Item -Recurse -Force $destCore }
-Copy-Item -Force (Join-Path $root "wps-js\ribbon.xml") $distWps
-Copy-Item -Force (Join-Path $root "wps-js\index.html") $distWps
-Copy-Item -Force (Join-Path $root "wps-js\main.js") $distWps
-Copy-Item -Force (Join-Path $root "wps-js\wps-search-adapter.js") $distWps
-Copy-Item -Recurse -Force (Join-Path $root "core") $destCore
+Assert-EnhancedSearchVersion $outDll $version
 
-$coreHtml = Get-Content -Raw -Encoding UTF8 (Join-Path $root "core\ui\index.html")
-$wpsHtml = $coreHtml -replace 'href="styles\.css"', 'href="core/ui/styles.css"'
-$wpsHtml = $wpsHtml -replace 'src="\.\./src/', 'src="core/src/'
-$wpsHtml = $wpsHtml -replace 'src="app\.js"', 'src="core/ui/app.js"'
-$wpsHtml = $wpsHtml -replace '<!-- Optional WPS JSAPI host adapter when running inside WPS JSAPI -->', '<script src="wps-search-adapter.js"></script>'
-if ($wpsHtml -match 'src="\.\./src/') { throw "Unrewritten relative script path detected in taskpane.html" }
-[System.IO.File]::WriteAllText((Join-Path $distWps "taskpane.html"), $wpsHtml, (New-Object System.Text.UTF8Encoding($false)))
+# 3. Copy only the offline files used by the JS installer, without removing a directory tree.
+$html = Get-WpsTaskPaneHtml
+foreach ($name in Get-WpsPackageFiles) {
+    $target = Join-Path $distWps $name
+    Assert-BuildPath $root $target
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    if ($name -eq 'taskpane.html') {
+        [IO.File]::WriteAllText($target, $html, [Text.UTF8Encoding]::new($false))
+    } else {
+        $file = if ($name.StartsWith('core/')) { $name } else { "wps-js/$name" }
+        $source = Join-Path $root $file
+        Assert-BuildPath $root $source
+        [IO.File]::Copy($source, $target, $true)
+    }
+}
 
-Write-Host "[Plugin 1] Build complete (ZERO WebView2):"
+Write-Host "[Plugin 1] Build complete v$version (ZERO WebView2):"
 Write-Host "  Win COM : $distWin"
 Write-Host "  WPS JS  : $distWps"

@@ -32,6 +32,8 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 
 ## 安装与使用 / Quick Install
 
+当前源码的[版本说明与升级注意事项](docs/releases/v1.3.0.md)对应 v1.3.0。可下载的版本以发布页为准。
+
 ### Windows 的 Word 与 WPS 文字
 
 1. 在 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases) 选择版本，下载 `WordEnhancedSearch-Setup-v<版本>.exe` 和同一版本的 `SHA256SUMS.txt`。核对来源和 SHA-256 后再安装。下文的安装修复以当前源码构建为准，已发布的旧包行为可能不同。
@@ -43,7 +45,7 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 
 ### macOS / Linux 的 WPS 文字
 
-准备 Bash、Python 3 和已构建的 `dist/wps-js`。在独立目录完整解压后退出 WPS，再从项目或包的根目录运行以下命令。
+选择 `WordEnhancedSearch-WPS-JS-v<版本>.zip`，或从源码构建 `dist/wps-js`。参照 [WPS JS 安装指南](WPS-JS.md)核对文件。准备 Bash 和 Python 3，退出 WPS，再从项目或解压包的根目录运行以下命令。
 
 ```bash
 bash installers/install-wps-js.sh
@@ -90,9 +92,33 @@ bash installers/install-wps-js.sh
 ## 从源码构建与测试 / Build from Source
 
 ### 前置依赖（Windows）
-- Rust 工具链（`x86_64-pc-windows-msvc` + `i686-pc-windows-msvc`，或 GNU 工具链；构建时自动探测并编译 32/64 位双架构核心）
-- Windows 自带 `.NET Framework 4.x` (`csc.exe`，无需额外安装 Visual Studio)
-- Node.js 18+（可选，用于运行 JS 核心单元测试）
+
+- 64 位 Windows。推荐 Rust MSVC 工具链、`x86_64-pc-windows-msvc` 与 `i686-pc-windows-msvc` 目标、对应的 C++ 链接工具和 Windows SDK。
+- Windows PowerShell 5.1、.NET Framework 4.x 及其 `csc.exe`。C# 部分直接使用命令行编译器。
+- JavaScript 回归使用 Node.js 22。浏览器测试还需要 Playwright 和 Edge。
+
+### 一次构建完整本地候选包
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-release.ps1
+```
+
+脚本读取 [ProductInfo.cs](win-com/ProductInfo.cs)，以静态 CRT 选项编译双架构 Rust 核心，运行原生接口测试并构建安装器、WPS JS 离线包和验收包。解压两份 ZIP 后会核对来源、哈希、架构和程序版本，并在临时用户目录和隔离注册表中测试安装、升级和卸载。此命令不发布，也不在日常配置中安装插件。
+
+默认输出为 `dist\release-v1.3.0`。目录已存在时，用 `-OutputDirectory` 指向尚不存在的新目录。传入 `-Version` 只会校验版本是否与源码一致。原生核心的 Cargo 版本和 WPS JS 注册标识独立维护。
+
+若默认工具链没有安装两种目标，可用 `rustup toolchain list` 查看已有工具链。给上面的命令添加 `-RustToolchain` 和对应名称即可仅对这次编译指定工具链，无需切换全局默认版本。
+
+| 位置 | 内容 |
+| --- | --- |
+| 输出目录 | Windows 安装 EXE、WPS JS 安装 ZIP、版本说明、`SHA256SUMS.txt` |
+| 输出目录中的 `qa` | 对应版本的完整验收 ZIP 和独立的 `SHA256SUMS.txt` |
+
+保留同次构建的源码和 `dist` 时，可用下列命令复核现有产物。验收包可按 [ACCEPTANCE.md](ACCEPTANCE.md) 在另一台机器独立复跑。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\release-smoke.ps1 -Directory .\dist\release-v1.3.0
+```
 
 ### 编译插件与单文件 GUI 安装包
 ```powershell
@@ -119,7 +145,7 @@ powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.
 
 ### 搜索结果与文档切换
 
-在 Windows 开发版中，Word 的独立窗口各有一个面板，WPS 同一窗口内的文档标签共用一个面板。切换标签后，点击功能区的“增强搜索面板”可收起或展开原面板。重新展开时可带入当前选区。切换文档后请重新搜索。
+在 Windows 版中，Word 的独立窗口各有一个面板，WPS 同一窗口内的文档标签共用一个面板。切换标签后，点击功能区的“增强搜索面板”可收起或展开原面板。重新展开时可带入当前选区。切换文档后请重新搜索。
 
 修改查找表达式、范围或格式条件后，请重新搜索再替换。执行新的搜索、批量预演或清洗会重新读取段落，先前的命中不再用于跳转或写入。若某处原文已改动，插件会跳过该位置，保留同段内其他仍然有效的结果。
 
@@ -238,10 +264,9 @@ powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 <details>
 <summary><b>6. 维护者说明：如何开启 GitHub 打标签后自动镜像发版到 CNB？</b></summary>
 
-仓库 `.github/workflows/release.yml` 已内置 `mirror-to-cnb` 作业：
-1. 在 CNB「个人设置 → 访问令牌」创建一个**最小权限令牌**（建议仅授权本仓库，勾选 `repo-code:rw` 与 `repo-release:rw`）。
-2. 在 GitHub 本仓库「Settings → Secrets and variables → Actions → Repository secrets」中新增名为 **`CNB_TOKEN`** 的密钥。
-3. 此后只需推送 `v*` 标签（如 `git tag -a v1.3.0 -m "v1.3.0" && git push origin v1.3.0`），GitHub Actions 会自动编译 `x64 + x86` 安装包、发布 GitHub Release，并将同份安装包与 `SHA256SUMS.txt` 自动镜像到 CNB Release（未配置 `CNB_TOKEN` 时自动跳过，不影响 GitHub 发版）。
+[发布工作流](.github/workflows/release.yml)使用本地打包脚本。版本号取自 [ProductInfo.cs](win-com/ProductInfo.cs)，发布说明位于 `docs/releases/v<版本>.md`。推送与源码匹配的版本标签，或手动选择已有版本标签，会触发发布。Windows 安装器、WPS JS 离线包、说明与校验文件会一起发布。验收包保留在 `qa` 下，未列入公开附件。
+
+需要镜像时，在 GitHub 仓库的 Actions secrets 中配置仅用于目标仓库的 `CNB_TOKEN`，并按需设置 `CNB_REPO`。镜像步骤会先核对附件，再同步提交、标签和同一批文件。未配置令牌时跳过镜像。
 </details>
 
 ---

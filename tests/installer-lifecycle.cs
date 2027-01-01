@@ -115,6 +115,7 @@ internal static class InstallerLifecycle
                     if (dir == null) Require(key == null && ip == null, "COM registration remains");
                     else Require(key != null && (string)key.GetValue("") == id && ip != null &&
                         (string)ip.GetValue("CodeBase") == new Uri(Path.Combine(dir, Managed)).AbsoluteUri &&
+                        (string)ip.GetValue("Assembly") == AssemblyName.GetAssemblyName(Path.Combine(dir, Managed)).FullName &&
                         (string)ip.GetValue("ThreadingModel") == "Both", "COM view mismatch: " + view + " " + prog);
                 }
             }
@@ -328,6 +329,13 @@ internal static class InstallerLifecycle
                 engine = setup.GetType("PluginSetup.InstallerEngine", true);
                 version = (string)setup.GetType("PluginSetup.SetupConfig", true).GetField("Version").GetRawConstantValue();
                 Require(Path.GetFileName(setup.Location) == Product + "-Setup-v" + version + ".exe", "Setup version mismatch");
+                foreach (var file in new[] { setup.Location, Path.Combine(bin, Managed) })
+                {
+                    var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(file);
+                    Require(info.ProductVersion == version && info.FileVersion == version + ".0" &&
+                        AssemblyName.GetAssemblyName(file).Version.ToString() == version + ".0", "Version mismatch: " + file);
+                }
+                Console.WriteLine("PASS setup filename, product, file and assembly versions v" + version);
                 Exercise(args.Length == 3);
             });
             return 0;

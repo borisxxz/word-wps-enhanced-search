@@ -7,7 +7,7 @@ namespace PluginSetup
     internal static class SetupConfig
     {
         public const string AppId = "WordEnhancedSearch";
-        public const string Version = "1.2.0";
+        public const string Version = ProductInfo.Version;
         public const string Publisher = "Word/WPS Open Plugins";
         public const string RepoUrl = "https://github.com/borisxxz/word-wps-enhanced-search";
 

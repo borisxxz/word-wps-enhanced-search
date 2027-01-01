@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the actual shell installers with disposable homes. Does not start WPS."""
+import argparse
 import hashlib
 import os
 import platform
@@ -9,10 +10,10 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-ROOT = Path(__file__).resolve().parents[1]
+TEST_ROOT = Path(__file__).resolve().parents[1]
+ROOT = TEST_ROOT
 NAME, VERSION = "EnhancedSearch", "1.0.0"
 FOLDER = NAME + "_" + VERSION
-PACKAGE = ROOT / "dist" / "wps-js" / FOLDER
 PROFILES = {
     "Darwin": "Library/Containers/com.kingsoft.wpsoffice.mac/Data/.kingsoft/wps/jsaddons",
     "Linux": ".local/share/Kingsoft/wps/jsaddons",
@@ -24,10 +25,10 @@ def check(ok, message):
         raise RuntimeError(message)
 
 
-def verify_manifest():
-    manifest = ROOT / "ACCEPTANCE.sha256"
+def verify_manifest(release):
+    manifest = ROOT / ("SHA256SUMS.txt" if release else "ACCEPTANCE.sha256")
     if not manifest.is_file():
-        check((ROOT / "build.ps1").is_file(), "Missing ACCEPTANCE.sha256 in kit")
+        check(not release and (ROOT / "build.ps1").is_file(), "Missing " + manifest.name)
         return
     seen = set()
     for line in manifest.read_text(encoding="utf-8").splitlines():
@@ -36,7 +37,19 @@ def verify_manifest():
         check(name not in seen and ROOT in path.parents, "Invalid manifest path: " + name)
         check(hashlib.sha256(path.read_bytes()).hexdigest() == expected, "Checksum mismatch: " + name)
         seen.add(name)
-    check("tests/wps-profile-smoke.py" in seen, "Incomplete manifest")
+    if release:
+        check(seen == {p.relative_to(ROOT).as_posix() for p in ROOT.rglob("*") if p.is_file() and p != manifest},
+              "Unexpected files in WPS package")
+        # Compare the executable scripts with this kit before invoking either of them.
+        for name in ("install-wps-js.sh", "uninstall-wps-js.sh", "wps-profile.py", "wps-files.txt"):
+            relative = "installers/" + name
+            check(relative in seen and (ROOT / relative).read_bytes() == (TEST_ROOT / relative).read_bytes(),
+                  "WPS installer differs from the test build: " + relative)
+        check(fingerprint(PACKAGE) == fingerprint(TEST_ROOT / "dist" / "wps-js" / FOLDER),
+              "WPS payload differs from the test build")
+        print("PASS Bash installers, Python helper and payload match this build")
+    else:
+        check("tests/wps-profile-smoke.py" in seen, "Incomplete manifest")
     print("PASS", len(seen), "package checksums")
 
 
@@ -152,7 +165,13 @@ def run_trial(system):
 
 if __name__ == "__main__":
     check(os.name == "posix", "Use macOS, Linux or WSL with Bash and Python 3")
-    verify_manifest()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--package-root", type=Path, help="Root of a freshly extracted WPS JS distribution")
+    args = parser.parse_args()
+    if args.package_root:
+        ROOT = args.package_root.resolve()
+    PACKAGE = ROOT / "dist" / "wps-js" / FOLDER
+    verify_manifest(bool(args.package_root))
     for entry in ("index.html", "taskpane.html", "main.js", "ribbon.xml", "wps-search-adapter.js"):
         check((PACKAGE / entry).is_file(), "Missing WPS package file: " + entry)
     print("Actual system:", platform.system(), "| WPS not started")

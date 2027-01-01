@@ -40,18 +40,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
-      - name: Build universal plugin (x64 + x86 Rust + WinForms COM + WPS JS)
+      - name: Build, extract and verify Windows and WPS packages with isolated profiles
         shell: pwsh
-        run: |
-          $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          .\build.ps1 -RequireX86
-          .\tests\native-arch-smoke.ps1 -RequireX86
-      - name: Build standalone GUI Setup.exe
-        shell: pwsh
-        run: .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
-      - name: Verify isolated installer, registration and WPS profile handling
-        shell: powershell
-        run: .\tests\run-acceptance.ps1 -Check Installer
+        run: .\build-release.ps1
       - name: Verify silent install & clean uninstall
         shell: pwsh
         run: |
@@ -70,6 +61,11 @@ jobs:
       - name: Upload build artifact (preview)
         uses: actions/upload-artifact@v4
         with:
-          name: WordEnhancedSearch-Setup-Windows-Universal
-          path: dist/WordEnhancedSearch-Setup-v*.exe
+          name: WordEnhancedSearch-preview
+          if-no-files-found: error
+          path: |
+            dist/release-v*/WordEnhancedSearch-Setup-v*.exe
+            dist/release-v*/WordEnhancedSearch-WPS-JS-v*.zip
+            dist/release-v*/Release-v*.md
+            dist/release-v*/SHA256SUMS.txt
           retention-days: 7

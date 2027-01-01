@@ -1,6 +1,6 @@
 # 增强搜索验收包
 
-本文件与 `dist`、`tests` 在同一层。将整个 ZIP 解压到新目录，在该目录运行命令。仓库里运行时先完成双架构构建。验收包已带 DLL 和 WPS 离线插件，不附 Office、Python、Node 或浏览器。
+本文件与 `dist`、`tests` 在同一层。若使用完整候选包，先进入 `qa`，用同目录的 `SHA256SUMS.txt` 核对 `WordEnhancedSearch-Acceptance-v<版本>.zip`。将整个 ZIP 解压到新目录，在该目录运行命令。仓库里运行时先完成双架构构建。验收包已带 DLL 和 WPS 离线插件，不附 Office、Python、Node 或浏览器。
 
 ### Windows 离线验收
 
@@ -74,6 +74,16 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-
 
 ```bash
 python3 tests/wps-profile-smoke.py
+```
+
+若要单独验证提供给用户的 WPS JS ZIP，请把它完整解压到验收目录外的空目录，并从同次构建的验收包根目录执行对应命令。示例假设解压目录名为 `WPS JS`，与当前目录同级。脚本先比对安装工具与插件文件，再运行临时配置测试，不会启动 WPS。
+
+```bash
+python3 -B tests/wps-profile-smoke.py --package-root "../WPS JS"
+```
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\wps-profile-smoke.ps1 -PackageRoot "..\WPS JS"
 ```
 
 实际 macOS 宿主需要另外验收。请用允许安装和移除测试插件的独立配置，确认没有既有增强搜索副本。

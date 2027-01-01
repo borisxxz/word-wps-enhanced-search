@@ -1,11 +1,16 @@
 ﻿param(
-    [string]$Version = "1.2.0",
+    [string]$Version,
     [switch]$SkipCoreBuild
 )
 
 $ErrorActionPreference = "Stop"
 $setupDir = $PSScriptRoot
 $pluginRoot = Split-Path -Parent (Split-Path -Parent $setupDir)
+
+. (Join-Path $pluginRoot 'installers\build-common.ps1')
+$Version = Get-EnhancedSearchVersion -Expected $Version
+$outExe = Join-Path $pluginRoot "dist\WordEnhancedSearch-Setup-v$Version.exe"
+Assert-BuildPath $pluginRoot $outExe
 
 if (-not $SkipCoreBuild) {
     Write-Host "[Installer 1] Building plugin core first..."
@@ -16,12 +21,18 @@ $winComDir = Join-Path $pluginRoot "dist\win-com"
 $dllPath = Join-Path $winComDir "EnhancedSearchAddIn.dll"
 $native64 = Join-Path $winComDir "native\x64\enhanced_search_core.dll"
 $native32 = Join-Path $winComDir "native\x86\enhanced_search_core.dll"
-if (-not (Test-Path $dllPath) -or (-not (Test-Path $native64) -and -not (Test-Path $native32))) {
+foreach ($file in $dllPath,$native64,$native32) { Assert-BuildPath $pluginRoot $file }
+if (-not (Test-Path -LiteralPath $dllPath) -or (-not (Test-Path -LiteralPath $native64) -and -not (Test-Path -LiteralPath $native32))) {
     throw "Missing build output in $winComDir. Run build.ps1 first."
 }
 
+Assert-EnhancedSearchVersion $dllPath $Version
+foreach ($file in $dllPath,$native64,$native32) {
+    if (Test-Path -LiteralPath $file -PathType Leaf) { Assert-PortableBinary $file }
+}
+
 $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("es_setup_build_" + [Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+New-Item -ItemType Directory -Path $tmpDir | Out-Null
 
 try {
     # 1. Generate multi-resolution PNG-in-ICO app icon (16, 32, 48, 256)
@@ -88,15 +99,15 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stageDir = Join-Path $tmpDir "payload"
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-    Copy-Item $dllPath $stageDir -Force
-    Copy-Item $icoPath $stageDir -Force
-    if (Test-Path $native64) {
+    Copy-Item -LiteralPath $dllPath -Destination $stageDir -Force
+    Copy-Item -LiteralPath $icoPath -Destination $stageDir -Force
+    if (Test-Path -LiteralPath $native64) {
         New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x64") | Out-Null
-        Copy-Item $native64 (Join-Path $stageDir "native\x64") -Force
+        Copy-Item -LiteralPath $native64 -Destination (Join-Path $stageDir "native\x64") -Force
     }
-    if (Test-Path $native32) {
+    if (Test-Path -LiteralPath $native32) {
         New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x86") | Out-Null
-        Copy-Item $native32 (Join-Path $stageDir "native\x86") -Force
+        Copy-Item -LiteralPath $native32 -Destination (Join-Path $stageDir "native\x86") -Force
     }
 
     $zipPath = Join-Path $tmpDir "Payload.zip"
@@ -105,10 +116,13 @@ try {
     # 3. Compile standalone GUI Setup.exe
     $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
     if (-not (Test-Path $csc)) { $csc = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
-    $outExe = Join-Path $pluginRoot "dist\WordEnhancedSearch-Setup-v$Version.exe"
-    $manifest = Join-Path $setupDir "setup.manifest"
+    $manifest = Join-Path $tmpDir "setup.manifest"
+    [xml]$manifestXml = [IO.File]::ReadAllText((Join-Path $setupDir 'setup.manifest'))
+    $manifestXml.assembly.assemblyIdentity.SetAttribute('version', "$Version.0")
+    $manifestXml.Save($manifest)
     $selfCleanup = Join-Path $setupDir "RemoveSelf.ps1"
     $csFiles = @(
+        (Join-Path $pluginRoot "win-com\ProductInfo.cs"),
         (Join-Path $setupDir "SetupConfig.cs"),
         (Join-Path $setupDir "SetupFiles.cs"),
         (Join-Path $setupDir "SetupRegistry.cs"),
@@ -126,12 +140,16 @@ try {
         $csFiles
     if ($LASTEXITCODE -ne 0) { throw "csc.exe failed ($LASTEXITCODE)" }
 
-    $kb = [Math]::Round((Get-Item $outExe).Length / 1KB, 1)
+    Assert-EnhancedSearchVersion $outExe $Version
+    $kb = [Math]::Round((Get-Item -LiteralPath $outExe).Length / 1KB, 1)
     Write-Host "[Installer 1] Built successfully: $outExe ($kb KB)" -ForegroundColor Green
 } finally {
     $path = Get-Item -LiteralPath $tmpDir -Force
     if ($path.FullName -ne [IO.Path]::GetFullPath($tmpDir) -or $path.Name -notmatch '^es_setup_build_[0-9a-f]{32}$' -or
         $path.Parent.FullName -ne [IO.DirectoryInfo]::new([IO.Path]::GetTempPath()).FullName.TrimEnd('\') -or
         ($path.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected setup build folder.' }
+    if (Get-ChildItem -LiteralPath $path.FullName -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
+        throw 'Unexpected link inside setup build folder.'
+    }
     Remove-Item -LiteralPath $path.FullName -Recurse -Force
 }
