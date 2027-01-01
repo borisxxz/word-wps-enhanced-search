@@ -129,6 +129,8 @@ namespace EnhancedSearchAddIn
         private readonly System.Windows.Forms.Timer _valTimer;
         private readonly System.Windows.Forms.Timer _focusTimer = new System.Windows.Forms.Timer { Interval = 100 };
         private IntPtr _focusBeforeShow;
+        private long _focusDeadline;
+        private object _focusContext;
         private ImageList _rowImgList;
         private readonly SolidBrush _brCardBg;
         private readonly SolidBrush _brZebraBg;
@@ -351,6 +353,7 @@ namespace EnhancedSearchAddIn
 
         public SearchPaneControl()
         {
+            DiagLog.Startup("constructor begin");
             AutoScaleMode = AutoScaleMode.None;
             _scale = UiDpi.GetSystemScale();
             Dock = DockStyle.Fill;
@@ -376,7 +379,8 @@ namespace EnhancedSearchAddIn
             _valTimer = new System.Windows.Forms.Timer { Interval = 150 };
             _valTimer.Tick += (s, e) => { _valTimer.Stop(); ValidateQueryLive(); };
             _focusTimer.Tick += RetrySearchFocus;
-            VisibleChanged += (s, e) => { if (!Visible) _focusTimer.Stop(); };
+            VisibleChanged += (s, e) => { if (!Visible) CancelSearchFocus(); };
+            HandleDestroyed += (s, e) => CancelSearchFocus();
 
             Font = _fontBase;
             BackColor = ColBg;
@@ -384,13 +388,17 @@ namespace EnhancedSearchAddIn
             _lineH = Math.Max(S(18), TextRenderer.MeasureText("中文Ag", _fontBase).Height);
 
             BuildUI();
+            DiagLog.Startup("controls built");
             if (Dark) ThemeInputs(this);
             InitDefaults();
             UpdateModeControls();
             RebuildQuickExamples();
             UpdateToolTips();
-            SelectPage(0);
+            // Office sizes its hidden container several times before creating the controls.
+            // Show the requested page only once the host has assigned the initial bounds.
+            Load += (s, e) => SelectPage(_currentPage);
             SizeChanged += (s, e) => UpdateWrapLabelWidths();
+            DiagLog.Startup("constructor end");
         }
 
         private static void ThemeInputs(Control root)
@@ -519,6 +527,7 @@ namespace EnhancedSearchAddIn
 
         public void AttachAdapter(WordSearchAdapter adapter)
         {
+            CancelSearchFocus();
             _adapter = adapter;
             LoadPersistedData();
         }
@@ -542,7 +551,8 @@ namespace EnhancedSearchAddIn
 
         public void FocusSearchInput()
         {
-            _focusTimer.Stop();
+            DiagLog.Startup("focus request");
+            CancelSearchFocus();
             SwitchToTab(0);
             if (_adapter != null && _cboMode != null && _cboMode.SelectedIndex != 3)
             {
@@ -558,20 +568,55 @@ namespace EnhancedSearchAddIn
                 catch { }
             }
             if (_txtQuery == null || !_txtQuery.Enabled) return;
-            if (!SelectSearchText(_txtQuery) && IsHandleCreated)
+            DiagLog.Startup("selection read, can focus=" + _txtQuery.CanFocus);
+            if (!SelectSearchText(_txtQuery) && IsHandleCreated && !IsDisposed)
             {
-                // Word can report a visible pane before the ActiveX host accepts focus.
+                // Word can report a visible pane several ticks before its ActiveX host is ready.
                 _focusBeforeShow = GetFocus();
+                if (_adapter != null)
+                {
+                    _focusContext = _adapter.GetFocusContext();
+                    if (_focusContext == null) return;
+                }
+                _focusDeadline = Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency;
                 _focusTimer.Start();
+                // A busy host can keep lower-priority WM_TIMER messages waiting for seconds.
+                // Check once when it returns to the message loop, before waiting for a tick.
+                BeginInvoke(new Action(() => RetrySearchFocus(this, EventArgs.Empty)));
             }
+            DiagLog.Startup("initial focus=" + _txtQuery.Focused + " pending=" + _focusTimer.Enabled);
+        }
+
+        private void CancelSearchFocus()
+        {
+            _focusTimer.Stop();
+            _focusContext = null;
         }
 
         private void RetrySearchFocus(object sender, EventArgs e)
         {
-            _focusTimer.Stop();
-            if (IsDisposed || !Visible || _currentPage != 0 || !_txtQuery.CanFocus) return;
-            // A click in another control or a document switch takes precedence.
-            if (GetFocus() == _focusBeforeShow) SelectSearchText(_txtQuery);
+            if (!_focusTimer.Enabled) return;
+            bool expired = Stopwatch.GetTimestamp() >= _focusDeadline;
+            if (IsDisposed || _currentPage != 0 || !_txtQuery.Enabled ||
+                GetFocus() != _focusBeforeShow || expired)
+            {
+                CancelSearchFocus();
+                DiagLog.Startup(expired ? "focus expired" : "focus cancelled");
+                return;
+            }
+            // Wait for readiness without calling Focus repeatedly or re-reading the query.
+            if (!Visible || !_txtQuery.CanFocus)
+            {
+                DiagLog.Startup("editor not ready");
+                return;
+            }
+            object expected = _focusContext;
+            CancelSearchFocus();
+            if (_adapter != null && !object.Equals(expected, _adapter.GetFocusContext())) return;
+            if (GetFocus() == _focusBeforeShow && _currentPage == 0 && _txtQuery.CanFocus &&
+                Stopwatch.GetTimestamp() < _focusDeadline)
+                SelectSearchText(_txtQuery);
+            DiagLog.Startup("retry focus=" + _txtQuery.Focused + (sender == this ? " posted" : " timer"));
         }
 
         private Button MakeFeatureHelpBtn(string topicKey)
@@ -1266,7 +1311,7 @@ namespace EnhancedSearchAddIn
 
         private void SelectPage(int idx)
         {
-            if (idx != 0) _focusTimer.Stop();
+            if (idx != 0) CancelSearchFocus();
             _currentPage = idx;
             for (int i = 0; i < _pages.Length; i++)
             {
@@ -1824,10 +1869,20 @@ namespace EnhancedSearchAddIn
             _lvResults.DrawSubItem += OnDrawResultsSubItem;
             _lvResults.SelectedIndexChanged += (s, e) =>
             {
+                DiagLog.Startup("selected row=" + (_lvResults.SelectedIndices.Count == 0 ? -1 : _lvResults.SelectedIndices[0]));
                 if (_lvResults.SelectedIndices.Count > 0) JumpToMatch(_lvResults.SelectedIndices[0]);
             };
             _lvResults.KeyDown += (s, e) =>
             {
+                if (e.KeyData == Keys.Down || e.KeyData == Keys.Up)
+                {
+                    DiagLog.Startup("result arrow=" + e.KeyCode + " focused row=" +
+                        (_lvResults.FocusedItem == null ? -1 : _lvResults.FocusedItem.Index));
+                    // A native list with no caret consumes the first arrow to select row zero.
+                    // Restore its starting point and leave movement and boundaries to the list.
+                    if (_lvResults.FocusedItem == null && _lvResults.SelectedItems.Count == 1)
+                        _lvResults.SelectedItems[0].Focused = true;
+                }
                 if (e.KeyCode == Keys.Enter && _lvResults.SelectedIndices.Count > 0)
                 {
                     e.SuppressKeyPress = true;
@@ -2066,10 +2121,17 @@ namespace EnhancedSearchAddIn
             if (_lvResults.Items.Count == 0) return;
             int cur = _lvResults.SelectedIndices.Count > 0 ? _lvResults.SelectedIndices[0] : -1;
             int next = (cur + delta + _lvResults.Items.Count) % _lvResults.Items.Count;
+            SelectMatchRow(next);
+        }
+
+        private void SelectMatchRow(int index)
+        {
             _lvResults.SelectedIndices.Clear();
-            _lvResults.Items[next].Selected = true;
-            _lvResults.Items[next].Focused = true;
-            _lvResults.Items[next].EnsureVisible();
+            var item = _lvResults.Items[index];
+            // Selection invokes the host synchronously and may pump other input messages.
+            item.Focused = true;
+            item.EnsureVisible();
+            item.Selected = true;
         }
 
         private void PopulateModeCombo(int selectIdx)
@@ -3123,13 +3185,7 @@ namespace EnhancedSearchAddIn
 
                 UpdateMatchCountLabel(totalSegs, rustSw.ElapsedMilliseconds);
                 SetStatus(_lblCount.Text);
-                if (_lvResults.Items.Count > 0)
-                {
-                    _lvResults.SelectedIndices.Clear();
-                    _lvResults.Items[0].Selected = true;
-                    _lvResults.Items[0].Focused = true;
-                    _lvResults.Items[0].EnsureVisible();
-                }
+                if (_lvResults.Items.Count > 0) SelectMatchRow(0);
                 PersistData();
             }
             catch (Exception ex)
@@ -3318,10 +3374,7 @@ namespace EnhancedSearchAddIn
                     if (_lvResults.Items.Count > 0)
                     {
                         int nextIdx = Math.Min(selIdx, _lvResults.Items.Count - 1);
-                        _lvResults.SelectedIndices.Clear();
-                        _lvResults.Items[nextIdx].Selected = true;
-                        _lvResults.Items[nextIdx].Focused = true;
-                        _lvResults.Items[nextIdx].EnsureVisible();
+                        SelectMatchRow(nextIdx);
                     }
                     return;
                 }

@@ -1176,6 +1176,21 @@ namespace EnhancedSearchAddIn
             return new Dictionary<string, object> { { "count", count }, { "skipped", skipped } };
         }
 
+        // A docked pane can outlive a document tab. A pending focus request
+        // belongs to the original document and selection, not just its window.
+        internal object GetFocusContext()
+        {
+            try
+            {
+                Tuple<string, object> doc = GetDocKey(GetActiveDocument());
+                dynamic selection = _app.Selection;
+                int story = 0;
+                try { story = Convert.ToInt32(selection.StoryType); } catch { }
+                return Tuple.Create(doc, story, (int)selection.Start, (int)selection.End);
+            }
+            catch { return null; }
+        }
+
         private object GetSelectionText()
         {
             GetActiveDocument();

@@ -3,6 +3,7 @@
 # Optional real Word test. Run in a disposable Office profile with the same bitness as Word.
 [CmdletBinding()]
 param(
+    [switch]$TraceStartup,
     [ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System',
     [ValidateSet(0, 100, 125, 150, 175, 200)][int]$ScalePercent = 0
 )

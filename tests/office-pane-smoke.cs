@@ -272,7 +272,10 @@ internal static partial class OfficePaneSmoke
         void Key(AutomationElement el, int key, int scanCode, bool focus = true)
         {
             var h = focus ? MoveFocus(el) : Handle(el);
-            int data = scanCode * 65536 + 1;
+            // Distinguish the arrow cluster from the numeric keypad.
+            int data = (scanCode << 16) | 1;
+            if (key >= 37 && key <= 40) data |= 1 << 24;
+            if (el == list) LogResultState(h);
             Require(Handle(el) == h && Focus() == h &&
                 PostMessage(h, 0x100, (IntPtr)key, (IntPtr)data) &&
                 PostMessage(h, 0x101, (IntPtr)key, (IntPtr)(data - 1073741824)), "Could not post key to the focused control.");
@@ -323,6 +326,14 @@ internal static partial class OfficePaneSmoke
                 (int)selection.Start == start && (int)selection.End == start + 2;
         }
 
+        static void LogResultState(IntPtr results)
+        {
+            Console.WriteLine("Result rows {0}, selected index {1}, focused index {2}",
+                SendMessage(results, 0x1004, IntPtr.Zero, IntPtr.Zero),
+                SendMessage(results, 0x100c, (IntPtr)(-1), (IntPtr)2), // LVNI_SELECTED
+                SendMessage(results, 0x100c, (IntPtr)(-1), (IntPtr)1)); // LVNI_FOCUSED
+        }
+
         void Diagnose()
         {
             Rect bounds;
@@ -331,13 +342,7 @@ internal static partial class OfficePaneSmoke
             Console.WriteLine("Window {0} width {1}, focus {2} {3}", window, bounds.Right - bounds.Left, focus, ClassName(focus));
             Console.WriteLine("Visible WinForms editors {0}, lists {1}",
                 VisibleChildren(owner, pid, ".EDIT.").Count, VisibleChildren(owner, pid, ".SysListView32.").Count);
-            if (list != null)
-            {
-                var results = Handle(list);
-                Console.WriteLine("Result rows {0}, selected index {1}",
-                    SendMessage(results, 0x1004, IntPtr.Zero, IntPtr.Zero),
-                    SendMessage(results, 0x100c, (IntPtr)(-1), (IntPtr)2)); // LVM_GETNEXTITEM, LVNI_SELECTED
-            }
+            if (list != null) LogResultState(Handle(list));
             dynamic app = doc.Application;
             Console.WriteLine("Active window {0}, document window {1}, selection [{2},{3}), scroll {4}%",
                 app.ActiveWindow.Hwnd, doc.ActiveWindow.Hwnd, app.Selection.Start, app.Selection.End,

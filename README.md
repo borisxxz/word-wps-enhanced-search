@@ -149,6 +149,8 @@ WPS 测试还需明确指定 `-AllowTemporaryWpsEntry`。独立桌面仍共享�
 
 默认跟随系统设置。测试副本可用 `-Theme Light` 或 `-Theme Dark` 指定配色，`-ScalePercent` 支持 100、125、150、175、200，同时模拟布局尺寸和字体像素大小。日志另列窗口实际 DPI。模拟不会更改系统缩放，跨屏及真实高 DPI 仍需在对应环境验证。宿主测试不切换用户桌面，按键只发送给已核对进程和焦点的测试控件。
 
+排查首次启动时，可为 `live-word-pane.ps1` 或 `live-office-pane.ps1` 加上 `-TraceStartup`。仅测试副本记录从功能区回调到创建窗格、读取首选项和查询框聚焦的时间，以及列表上下键、焦点行与选中行，不记录文档或查询内容。驱动报告的请求耗时还包含查找功能区按钮的时间。若宿主暂时不能接收焦点，面板会在消息循环恢复时检查，五秒后放弃。换文档、移动选区、切页、隐藏面板或移焦会取消待处理的请求。
+
 ### 运行测试
 ```powershell
 cargo test --locked --manifest-path rust-core/Cargo.toml

@@ -206,12 +206,16 @@ namespace EnhancedSearchAddIn
                 try
                 {
                     // Bind CTP to the current SDI ActiveWindow (falls back to Type.Missing on WPS if needed)
+                    DiagLog.Startup("CreateCTP begin");
                     dynamic ctp;
                     try { ctp = _ctpFactory.CreateCTP("EnhancedSearchAddIn.TaskPaneControl", "增强搜索", activeWin); }
                     catch { ctp = _ctpFactory.CreateCTP("EnhancedSearchAddIn.TaskPaneControl", "增强搜索", Type.Missing); }
                     var ctrl = ctp.ContentControl as SearchPaneControl;
+                    DiagLog.Startup("CreateCTP end");
                     if (ctrl != null && _adapter != null) ctrl.AttachAdapter(_adapter);
+                    DiagLog.Startup("preferences loaded");
                     ApplyComfortablePaneWidth(ctp, ctrl, 490);
+                    DiagLog.Startup("pane shown");
                     _panesByWin[winKey] = new PaneEntry { TaskPane = ctp, Control = ctrl };
                     isNowVisible = true;
                     return ctrl;
@@ -319,6 +323,7 @@ namespace EnhancedSearchAddIn
 
         public void OnToggleSearchPane(IRibbonControl control)
         {
+            DiagLog.Startup("ribbon callback");
             bool visible;
             var ctrl = ShowPane(true, out visible);
             // Only focus & auto-fill from selection when opening (never when hiding!)

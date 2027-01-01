@@ -5,6 +5,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Word', 'WPS', 'Layout')][string]$HostApp,
     [switch]$AllowTemporaryWpsEntry,
+    [switch]$TraceStartup,
     [ValidatePattern('\A[0-9a-f]{16}\z')][string]$TestId = [guid]::NewGuid().ToString('N').Substring(0, 16),
     [ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System',
     [ValidateSet(0, 100, 125, 150, 175, 200)][int]$ScalePercent = 0
@@ -92,7 +93,9 @@ try {
     $out = New-Item -ItemType Directory -Path (Join-Path $dir "native\$arch") -Force
     Copy-Item -LiteralPath $native -Destination $out.FullName
     $dll = Join-Path $dir $(if ($HostApp -eq 'Layout') { 'EnhancedSearchAddIn.dll' } else { "$name.dll" })
-    & (Join-Path $framework 'csc.exe') /nologo /target:library /platform:anycpu /optimize+ "/out:$dll" `
+    $defines = @()
+    if ($TraceStartup) { $defines += '/define:PANE_TIMING' }
+    & (Join-Path $framework 'csc.exe') /nologo /target:library /platform:anycpu /optimize+ @defines "/out:$dll" `
         /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
         /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll @sources
     if ($LASTEXITCODE) { throw "Could not compile the private $HostApp test copy." }
@@ -121,6 +124,13 @@ try {
         throw 'The private plug-in logged an error, a failed selection or a fallback window.'
     }
 } finally {
+    if ($TraceStartup) {
+        $timing = Join-Path $dir 'WordEnhancedSearch\logs\addin.log'
+        if (Test-Path -LiteralPath $timing) {
+            Select-String -LiteralPath $timing -SimpleMatch '[PaneStartup]' -ErrorAction SilentlyContinue |
+                ForEach-Object { Write-Host $_.Line }
+        }
+    }
     $path = (Resolve-Path -LiteralPath $work.FullName).ProviderPath
     if ($path -ne $dir -or $work.Name -ne $name -or
         (Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint -or

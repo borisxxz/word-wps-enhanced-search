@@ -9,6 +9,16 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+// Simulate two same-named tabs sharing the same top-level window.
+public sealed class FocusTestApp {
+    public sealed class Document { public string FullName { get { return "same.docx"; } } }
+    public Document ActiveDocument = new Document();
+    public FocusTestApp Documents { get { return this; } }
+    public int Count { get { return 2; } }
+    public FocusTestApp Selection { get { return this; } }
+    public int Start = 0, End = 4, StoryType = 1;
+    public string Text { get { return "term"; } }
+}
 public static class PaneScrollStyle {
     [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
     [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(int tid);
@@ -30,6 +40,14 @@ public static class PaneScrollStyle {
         return SetWindowPos(window, IntPtr.Zero, 0, 0, w, h, 0x02 | 0x04 | 0x10);
     }
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll", EntryPoint="SendMessageW")]
+    private static extern IntPtr SendMessage(IntPtr window, int msg, IntPtr key, IntPtr data);
+    public static void Arrow(IntPtr window, bool down) {
+        int key = down ? 40 : 38;
+        int data = ((down ? 80 : 72) << 16) | (1 << 24) | 1;
+        SendMessage(window, 0x100, (IntPtr)key, (IntPtr)data);
+        SendMessage(window, 0x101, (IntPtr)key, (IntPtr)(data - 1073741824));
+    }
     public static uint Dpi(IntPtr window) {
         try { return GetDpiForWindow(window); }
         catch (EntryPointNotFoundException) { return 0; }
@@ -166,6 +184,9 @@ try {
     }
     $tabs = $type.GetField('_navBtns', $flags).GetValue($pane)
     $pages = $type.GetField('_pages', $flags).GetValue($pane)
+    if (!$pages[0].Visible -or ($pages | Where-Object Visible).Count -ne 1) {
+        throw 'The initial search page did not load'
+    }
     $search = $type.GetField('_btnSearch',$flags).GetValue($pane)
     $split = $type.GetField('_splitSearch',$flags).GetValue($pane)
     $query = $type.GetField('_txtQuery', $flags).GetValue($pane)
@@ -343,6 +364,74 @@ try {
     }
     Write-LayoutResult 'PASS empty results and error status after resize and language change'
     $tabs[0].PerformClick()
+    $results = Get-PaneField '_lvResults'
+    [void]$results.Items.Add('one')
+    [void]$results.Items.Add('two')
+    if (!$results.Focus()) { throw 'Could not focus the test results' }
+    $results.Items[0].Selected = $true
+    $results.Items[0].Focused = $false
+    if ($results.FocusedItem -or $results.SelectedIndices[0] -ne 0) { throw 'Invalid list focus fixture' }
+    foreach ($step in @(@($true,1),@($true,1),@($false,0),@($false,0))) {
+        [PaneScrollStyle]::Arrow($results.Handle,$step[0])
+        if ($results.SelectedIndices.Count -ne 1 -or $results.SelectedIndices[0] -ne $step[1] -or
+            $results.FocusedItem.Index -ne $step[1]) {
+            throw "Arrow down=$($step[0]) expected row $($step[1]), selected $($results.SelectedIndices[0]), focused $($results.FocusedItem.Index)"
+        }
+    }
+    foreach ($step in @(@('Shift, F3',1),@('F3',0))) {
+        $argsForKey = @([Windows.Forms.Message]::new(), [Windows.Forms.Keys]$step[0])
+        if (!$type.GetMethod('ProcessCmdKey',$flags).Invoke($pane,$argsForKey) -or
+            $results.SelectedIndices[0] -ne $step[1] -or $results.FocusedItem.Index -ne $step[1]) {
+            throw "Cycle failed for $($step[0])"
+        }
+    }
+    $results.Items.Clear()
+    Write-LayoutResult 'PASS one arrow from a selected row without a focused item, no wrap at list edges'
+    # The ActiveX container can still be unavailable on the first timer tick.
+    [void]$tabs[0].Focus()
+    $query.Text = 'late host'
+    $query.Visible = $false
+    $pane.FocusSearchInput()
+    Start-Sleep -Milliseconds ($retry.Interval + 50)
+    [Windows.Forms.Application]::DoEvents()
+    if (!$retry.Enabled) { throw 'Stopped waiting for the editor before its host was ready' }
+    $query.Visible = $true
+    Start-Sleep -Milliseconds ($retry.Interval + 50)
+    [Windows.Forms.Application]::DoEvents()
+    if ($retry.Enabled -or !$query.Focused -or $query.SelectedText -ne 'late host') {
+        throw 'A delayed host failed to focus and select the query'
+    }
+    Write-LayoutResult 'PASS focus after delayed editor readiness'
+    $app = [FocusTestApp]::new()
+    $adapter = [EnhancedSearchAddIn.WordSearchAdapter]::new($app)
+    $adapterField = $type.GetField('_adapter',$flags)
+    # Do not attach storage or load the user's preferences.
+    $adapterField.SetValue($pane,$adapter)
+    try {
+        foreach ($change in 'document','caret','story','expiry','unchanged') {
+            [void]$tabs[0].Focus()
+            $query.Visible = $false
+            $pane.FocusSearchInput()
+            if (!$retry.Enabled) { throw "No pending request for $change" }
+            if ($change -eq 'document') { $app.ActiveDocument = [FocusTestApp+Document]::new() }
+            if ($change -eq 'caret') { $app.Start++ }
+            if ($change -eq 'story') { $app.StoryType = 7 }
+            if ($change -eq 'expiry') {
+                $type.GetField('_focusDeadline',$flags).SetValue($pane,[Diagnostics.Stopwatch]::GetTimestamp())
+            }
+            $query.Visible = $true
+            Start-Sleep -Milliseconds ($retry.Interval + 50)
+            [Windows.Forms.Application]::DoEvents()
+            if ($retry.Enabled) { throw "Pending request did not stop after $change" }
+            if ($change -eq 'unchanged') {
+                if (!$query.Focused -or $query.SelectedText -ne 'term') { throw 'Lost the original selection' }
+            } elseif (!$tabs[0].Focused) { throw "Stale focus request after $change" }
+        }
+    } finally {
+        $adapterField.SetValue($pane,$null)
+        $adapter.Dispose()
+    }
+    Write-LayoutResult 'PASS delayed focus respects document, selection and timeout'
     # Keep the editor unavailable for the initial attempt, then move focus before the retry.
     [void]$tabs[0].Focus()
     $query.Visible = $false
@@ -365,4 +454,13 @@ try {
     $pane.Dispose()
     if ($retry.Enabled) { throw 'Disposing the pane must stop the pending focus retry' }
     Write-LayoutResult 'PASS deferred query focus cancellation on tab change, hide and disposal'
+    $pane = [EnhancedSearchAddIn.SearchPaneControl]::new()
+    $pane.SwitchToTab(1)
+    $hostForm.Controls.Add($pane)
+    [Windows.Forms.Application]::DoEvents()
+    $pages = Get-PaneField '_pages'
+    if (!$pages[1].Visible -or ($pages | Where-Object Visible).Count -ne 1) {
+        throw 'Loading the pane overrode a ribbon request for the batch page'
+    }
+    Write-LayoutResult 'PASS search by default and batch when requested before load'
 } finally { $hostForm.Dispose() }

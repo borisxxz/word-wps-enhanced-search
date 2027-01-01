@@ -36,6 +36,10 @@ namespace EnhancedSearchAddIn
         }
 
         public static void Info(string area, string message) { Write("INFO", area, message); }
+        // Only the isolated pane tests opt in. Never include document or query text.
+        [Conditional("PANE_TIMING")]
+        public static void Startup(string phase) { Info("PaneStartup", phase); }
+
         public static void Warn(string area, string message) { Write("WARN", area, message); }
         public static void Error(string area, string message, Exception ex = null)
         {
