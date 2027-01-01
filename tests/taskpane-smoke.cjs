@@ -191,8 +191,19 @@ async function testWpsSwitch(browser, colorScheme) {
       }
     });
     assert.deepEqual(await colors(), [7, 7], 'IME, repeated or already handled Esc must not clear highlights');
+    await page.evaluate(() => { Application.ActiveDocument.busyWrite = 2; });
+    await page.locator('.result-item').first().press('Escape');
+    assert.deepEqual(await colors(), [7, 7], 'A failed restore must preserve both highlights');
+    assert.match(await page.textContent('#statusText'), /高亮.*重试|retry.*clear/i);
+    assert.equal(await page.locator('#statusText').getAttribute('class'), 'status-err');
+    await page.click('#btnLangToggle');
+    assert.match(await page.textContent('#statusText'), /retry clear/i);
+    await page.click('#btnLangToggle');
+    assert.match(await page.textContent('#statusText'), /高亮.*重试/);
+    await page.evaluate(() => { delete Application.ActiveDocument.busyWrite; });
     await page.locator('.result-item').first().press('Escape');
     assert.deepEqual(await colors(), [7, 3]);
+    assert.match(await page.textContent('#statusText'), /已恢复原始高亮/);
     assert.equal(await page.evaluate(() => document.activeElement.matches('.result-item')), true);
     await page.click('#btnSearch');
     const searchStatus = await page.textContent('#statusText');

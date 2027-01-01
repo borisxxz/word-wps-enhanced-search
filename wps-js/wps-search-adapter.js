@@ -23,16 +23,21 @@
     return { app: app, doc: doc };
   }
 
+  function documentIdentity(doc) {
+    var id = doc.DocID;
+    return id == null || String(id) === '' || String(id) === '0' ? doc : String(id);
+  }
+
   function getDocKey(doc) {
     var full = '';
     try { full = String(doc.FullName || ''); } catch (e) { }
     if (!full) {
       try { full = String(doc.Name || ''); } catch (e) { }
     }
-    var docId = '';
-    try { if (doc.DocID !== undefined && doc.DocID !== null) docId = String(doc.DocID); } catch (e) { }
+    var identity = doc;
+    try { identity = documentIdentity(doc); } catch (e) { }
     // A document closed and reopened under the same name has different live ranges.
-    return { name: full, identity: docId && docId !== '0' ? docId : doc };
+    return { name: full, identity: identity };
   }
 
   function sameDocKey(key, current) {
@@ -45,21 +50,80 @@
     }
   }
 
-  function discardClosedHighlights() {
-    // A closed document invalidates its live ranges. Never restore a dead handle.
+  function openDocumentIds(app, active) {
+    try {
+      var docs = app.Documents, n = Number(docs.Count), ids = [];
+      if (!isFinite(n) || n < 1 || n % 1) return null;
+      for (var i = 1; i <= n; i++) {
+        var id = documentIdentity(docs.Item(i));
+        // A missing DocID forces a fallback to the document object. Those two
+        // kinds of identity cannot rule out the same open document.
+        if (typeof id !== typeof active.identity || ids.indexOf(id) >= 0) return null;
+        ids.push(id);
+      }
+      if (Number(docs.Count) === n && ids.indexOf(active.identity) >= 0) return ids;
+    } catch (e) { }
+    return null;
+  }
+
+  function discardClosedHighlights(app, active) {
+    // An unavailable range alone is not proof that its owner has closed.
+    var open;
     tempHighlights = tempHighlights.filter(function (snap) {
-      try { return snap.range.Start != null; } catch (e) { return false; }
+      if (snap.docKey.identity === active.identity || typeof snap.docKey.identity !== typeof active.identity) return true;
+      try { if (snap.range.Start != null) return true; } catch (e) { }
+      if (open === undefined) open = openDocumentIds(app, active);
+      return !open || open.indexOf(snap.docKey.identity) >= 0;
     });
   }
 
-  function restoreHighlights(docKey) {
-    var cleared = 0;
-    tempHighlights = tempHighlights.filter(function (snap) {
-      if (!sameDocKey(snap.docKey, docKey)) return true;
-      try { snap.range.HighlightColorIndex = snap.orig; cleared++; } catch (e) { }
-      return false;
+  function readHighlight(range) {
+    try {
+      var value = range.HighlightColorIndex;
+      if (value != null && value !== '' && isFinite(Number(value)) && Number(value) !== 9999999) return Number(value);
+    } catch (e) { }
+    return null;
+  }
+
+  function hasOriginalColor(snap) {
+    return readHighlight(snap.range) === snap.orig;
+  }
+
+  function restoreHighlights(docKey, finishUndo, clearOnly) {
+    var owned = tempHighlights.filter(function (snap) { return sameDocKey(snap.docKey, docKey); });
+    if (!owned.length) return 0;
+    owned.forEach(function (snap) {
+      try {
+        if (snap.range.Start != null) snap.range.HighlightColorIndex = snap.orig;
+      } catch (e) { }
     });
-    return cleared;
+    // A rejected write can make WPS roll back other colors at EndCustomRecord.
+    // Keep a successful edit in one undo step. On failure, stop it and recheck.
+    if (clearOnly && !explicitUndoDepth) finishUndo();
+    var confirmed = owned.filter(hasOriginalColor);
+    if (confirmed.length !== owned.length) {
+      finishUndo();
+      confirmed = confirmed.filter(hasOriginalColor);
+    }
+    confirmed.forEach(function (snap) { snap.range = null; });
+    tempHighlights = tempHighlights.filter(function (snap) { return snap.range != null; });
+    if (confirmed.length !== owned.length) {
+      var error = new Error('高亮未完全恢复，请重试清除 / Some highlights remain. Retry Clear.');
+      error.name = 'HighlightRestoreError';
+      throw error;
+    }
+    return confirmed.length;
+  }
+
+  function clearHighlights(app, doc, docKey) {
+    discardClosedHighlights(app, docKey);
+    if (!tempHighlights.some(function (snap) { return sameDocKey(snap.docKey, docKey); })) {
+      return { count: 0, remainingHighlights: tempHighlights.length };
+    }
+    ensureWritableDoc(app, doc);
+    return withDocBatch(app, doc, '清除临时搜索高亮', function (finishUndo) {
+      return { count: restoreHighlights(docKey, finishUndo, true), remainingHighlights: tempHighlights.length };
+    });
   }
 
   function checkWritable(app, doc) {
@@ -93,6 +157,11 @@
     if (!res.ok) throw new Error(res.reason);
   }
 
+  function finishBatchUndo() {
+    try { if (batchUndo) batchUndo.EndCustomRecord(); } catch (e) { }
+    batchUndo = null;
+  }
+
   function withDocBatch(app, doc, undoLabel, fn) {
     var prevUpdating = true;
     var changedUpdating = false;
@@ -100,6 +169,12 @@
     var changedTrack = false;
     var startedUndo = false;
     var undoRec = null;
+    function finishUndo() {
+      if (startedUndo) {
+        startedUndo = false;
+        try { undoRec.EndCustomRecord(); } catch (e) { }
+      } else if (batchUndo) finishBatchUndo();
+    }
 
     try {
       try {
@@ -128,11 +203,9 @@
         } catch (e) { startedUndo = false; }
       }
 
-      return fn();
+      return fn(finishUndo);
     } finally {
-      if (startedUndo && undoRec) {
-        try { undoRec.EndCustomRecord(); } catch (e) { }
-      }
+      if (startedUndo) finishUndo();
       if (changedTrack) {
         try { doc.TrackRevisions = prevTrack; } catch (e) { }
       }
@@ -383,8 +456,7 @@
     if (method === 'doc.endUndoGroup') {
       if (explicitUndoDepth > 0 && --explicitUndoDepth === 0) {
         batchDocKey = null;
-        try { if (batchUndo) batchUndo.EndCustomRecord(); } catch (e) { }
-        batchUndo = null;
+        finishBatchUndo();
       }
       return { ok: true };
     }
@@ -428,10 +500,10 @@
     }
 
     if (method === 'doc.extractSegments') {
-      discardClosedHighlights();
       scanId++;
       segmentMap = Object.create(null);
       scannedDocKey = getDocKey(doc);
+      discardClosedHighlights(app, scannedDocKey);
       var list = [];
       var incRuns = !!params.includeRuns;
       var deferPages = !!params.deferPages;
@@ -581,49 +653,43 @@
     if (method === 'doc.highlightMatches') {
       ensureSameDoc(doc);
       ensureWritableDoc(app, doc);
-      return withDocBatch(app, doc, '增强搜索高亮命中', function () {
-        discardClosedHighlights();
-        restoreHighlights(scannedDocKey);
-        var hlIdx = nameToHlIndex(params.color);
-        var cnt = 0;
+      // A failed new highlight must not roll back a previous clear.
+      if (tempHighlights.length) clearHighlights(app, doc, scannedDocKey);
+      var hlIdx = nameToHlIndex(params.color);
+      var first = tempHighlights.length;
+      withDocBatch(app, doc, '增强搜索高亮命中', function () {
         (params.matches || []).forEach(function (m) {
           var sub = resolveSubRange(m.segmentId, m.start, m.length, m.matchText || m.oldText);
           if (!sub) return;
           // Mixed or unreadable formatting cannot be safely restored with a single color.
-          var orig;
-          try { orig = sub.HighlightColorIndex; } catch (e) { return; }
-          if (orig == null || orig === '' || !isFinite(Number(orig)) || Number(orig) === 9999999) return;
-          orig = Number(orig);
-          try {
-            sub.HighlightColorIndex = hlIdx;
-            tempHighlights.push({ range: sub, orig: orig, docKey: scannedDocKey });
-            cnt++;
-          } catch (e) { }
+          var orig = readHighlight(sub);
+          if (orig == null) return;
+          tempHighlights.push({ range: sub, orig: orig, docKey: scannedDocKey });
+          try { sub.HighlightColorIndex = hlIdx; } catch (e) { }
         });
-        return { count: cnt, remainingHighlights: tempHighlights.length };
       });
+      var cnt = 0;
+      tempHighlights = tempHighlights.filter(function (snap, index) {
+        if (index < first) return true;
+        var actual = readHighlight(snap.range);
+        if (actual === hlIdx) cnt++;
+        return actual == null || actual === hlIdx;
+      });
+      return { count: cnt, remainingHighlights: tempHighlights.length };
     }
 
     if (method === 'doc.clearTempHighlights') {
-      discardClosedHighlights();
-      var docKey = getDocKey(doc);
-      if (!tempHighlights.some(function (snap) { return sameDocKey(snap.docKey, docKey); })) {
-        return { count: 0, remainingHighlights: tempHighlights.length };
-      }
-      ensureWritableDoc(app, doc);
-      return withDocBatch(app, doc, '清除临时搜索高亮', function () {
-        return { count: restoreHighlights(docKey), remainingHighlights: tempHighlights.length };
-      });
+      return clearHighlights(app, doc, getDocKey(doc));
     }
 
     if (method === 'doc.replaceMatches') {
       ensureSameDoc(doc);
       ensureWritableDoc(app, doc);
-      return withDocBatch(app, doc, '增强搜索替换', function () {
+      return withDocBatch(app, doc, '增强搜索替换', function (finishUndo) {
         var reps = params.replacements || [];
         if (reps.length && tempHighlights.length) {
-          discardClosedHighlights();
-          restoreHighlights(scannedDocKey);
+          discardClosedHighlights(app, scannedDocKey);
+          restoreHighlights(scannedDocKey, finishUndo);
         }
         var rCnt = 0;
         var skipped = 0;

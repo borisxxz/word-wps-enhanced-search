@@ -32,10 +32,18 @@
 
   function $(id) { return document.getElementById(id); }
 
-  function setStatus(text, kind) {
+  function setStatus(text, kind, translationKey) {
     var el = $('statusText');
+    el.dataset.i18n = translationKey || 'statusReadyBar';
     el.textContent = text;
     el.className = kind === 'err' ? 'status-err' : (kind === 'ok' ? 'status-ok' : '');
+  }
+
+  function reportEditError(error) {
+    if (error.name === 'HighlightRestoreError') {
+      state.hasTempHighlights = true;
+      setStatus(i18n.t('statusRestorePending'), 'err', 'statusRestorePending');
+    } else setStatus(error.message, 'err');
   }
 
   function confirmChanges(message) {
@@ -235,8 +243,8 @@
         ? '【保格式替换指令】\n• $0 完整命中 · $1..$99 分组 · $U1/$L1/$T1 大小写\n• $i 或 $i(10,5) 递增序号\n• $h(0)/$f(0) 全半角互转 · $y2z(0)/$z2y(0) 中英标点互转\n• $c2n(1) 中文数字转阿拉伯数字（第十二条 → 第12条）\n• 留空替换 = 删除命中文本。'
         : '[Replace Directives]\n• $0 full match · $1..$99 groups · $U1/$L1/$T1 case\n• $i or $i(10,5) counter\n• $h(0)/$f(0) width · $y2z(0)/$z2y(0) punct · $c2n(1) CN numerals\n• Empty replacement deletes matched text.',
       highlight: isZh
-        ? '【临时高亮与颜色】\n• 可在下拉框选择 7 种高亮颜色（黄/浅绿/青/粉红/蓝/红/浅灰）。\n• 临时高亮会自动快照原有高亮色；点「清高亮」或按 Esc 无损恢复原色。'
-        : '[Temporary Highlights]\n• Choose from 7 highlight colors.\n• Snapshots original highlight colors; Clear HL or Esc restores losslessly.',
+        ? '【临时高亮与颜色】\n• 可选 7 种高亮颜色。原色混合或无法读取的位置会跳过。\n• 点「清高亮」或按 Esc 恢复当前文档的原色。\n• 若未完全恢复，请在原文档重试，核对颜色后再保存或关闭。'
+        : '[Temporary Highlights]\n• Choose from 7 colors. Hits with mixed or unreadable colors are skipped.\n• Select Clear HL or press Esc to restore colors in this document.\n• If any remain, retry in the same document. Check colors before saving or closing.',
       format: isZh
         ? '【格式条件过滤】\n• 可按加粗、斜体、下划线、高亮、字体色（#DC2626 或 COLORED）、样式名、字体与字号过滤命中项。'
         : '[Format Filter]\n• Filter matches by bold, italic, underline, highlight, font color (#DC2626 or COLORED), style, font & size.',
@@ -777,7 +785,7 @@
         renderResults();
         setStatus(isZh ? ('已替换 1 处，剩余 ' + state.matches.length + ' 处') : ('Replaced 1; ' + state.matches.length + ' left'), 'ok');
         if (state.selectedMatchIndex >= 0) selectMatch(state.selectedMatchIndex);
-      }).catch(function (err) { setStatus(err.message, 'err'); });
+      }).catch(reportEditError);
       return;
     }
 
@@ -803,7 +811,7 @@
       }
       setStatus(i18n.t('statusDoneReplace', { n: (res && res.count) || 0 }), 'ok');
       return executeSearch();
-    }).catch(function (err) { setStatus(err.message, 'err'); });
+    }).catch(reportEditError);
   }
 
   function updateExtractPreview() {
@@ -1027,7 +1035,7 @@
       state.hasTempHighlights = !!(r && r.remainingHighlights);
       if (r && r.count > 0) setStatus(i18n.t('statusClearedHighlight'), 'ok');
       else if (!fromShortcut) setStatus(i18n.t('statusNoHighlights'), 'ok');
-    }).catch(function (e) { setStatus(e.message, 'err'); });
+    }).catch(reportEditError);
   }
 
   function bindEvents() {
@@ -1163,7 +1171,7 @@
         var count = (r && r.count) || 0;
         state.hasTempHighlights = count > 0 || !!(r && r.remainingHighlights);
         setStatus(i18n.t('statusDoneHighlight', { n: count }), count === state.matches.length ? 'ok' : 'err');
-      }).catch(function (e) { setStatus(e.message, 'err'); });
+      }).catch(reportEditError);
     };
 
     $('btnClearHighlight').onclick = function () { clearTempHighlights(false); };
@@ -1316,7 +1324,7 @@
       }).then(function () {
         $('batchSummary').textContent = lines.join('\n');
         setStatus(i18n.t('statusDoneReplace', { n: totalReplaced }), 'ok');
-      }).catch(function (e) { setStatus(e.message, 'err'); });
+      }).catch(reportEditError);
     };
     $('btnExportProfiles').onclick = function () {
       downloadOrSave('enhanced-search-profiles.json', JSON.stringify(state.batchProfiles, null, 2));

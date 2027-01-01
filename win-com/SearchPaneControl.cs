@@ -284,6 +284,7 @@ namespace EnhancedSearchAddIn
         // Header & Navigation
         private Label _lblTitle, _lblStatus;
         private bool _showReadyHint = true;
+        private bool _showRestoreHint;
         private Button _btnLang, _btnOpenLog;
         private Button[] _navBtns;
         private Panel[] _navIndicators;
@@ -667,7 +668,7 @@ namespace EnhancedSearchAddIn
             {
                 case "mode": return _isZh ? "查看 4 种搜索模式的用法说明（点击展开）" : "How the 4 search modes work (click for details)";
                 case "replace": return _isZh ? "查看高级保格式替换指令（$1 / $U1 / $i / $c2n 等）" : "Replacement directives ($1, $U1, $i, $c2n, etc.)";
-                case "highlight": return _isZh ? "查看高亮颜色选择与无损清除说明" : "About selectable temporary highlight colors & lossless clear";
+                case "highlight": return _isZh ? "查看临时高亮与恢复原色说明" : "How to highlight matches and restore original colors";
                 case "format": return _isZh ? "查看格式条件过滤与“仅按格式”用法" : "How to filter by bold, color, style, font & size";
                 case "batch": return _isZh ? "查看多规则批量清洗语法与预演说明" : "Batch rule syntax, concrete preview & single-step Ctrl+Z";
                 case "annotate": return _isZh ? "查看批量永久标注与批注用法" : "About permanent batch annotations & Word comments";
@@ -726,10 +727,12 @@ namespace EnhancedSearchAddIn
                     title = _isZh ? "功能指南 — 临时高亮与颜色" : "Guide — Highlight Colors";
                     body = _isZh
                         ? "• 可在下拉框自由选择 7 种高亮颜色（黄 / 浅绿 / 青 / 粉红 / 蓝 / 红 / 浅灰）。\r\n" +
-                          "• 点击「高亮全部」会自动记录每一处原有的高亮色；点击「清除高亮」或按 Esc 即可无损还原到原始高亮状态（绝不会把文档原本就有的绿/黄高亮误删）。\r\n" +
+                          "• 原色混合或无法读取的位置会跳过。点击「清除高亮」或按 Esc 恢复当前文档的原色。\r\n" +
+                          "• 若未完全恢复，请在原文档重试，核对颜色后再保存或关闭。\r\n" +
                           "• 如需永久保留高亮，请切换到「提取标注」页使用永久高亮标注。"
                         : "• Pick from 7 highlight colors (Yellow, Green, Turquoise, Pink, Blue, Red, Gray).\r\n" +
-                          "• 'Highlight' snapshots each hit's original highlight color; 'Clear HL' or Esc restores originals losslessly.\r\n" +
+                          "• Hits with mixed or unreadable colors are skipped. Press Esc to restore colors in this document.\r\n" +
+                          "• If any remain, retry in the same document. Check colors before saving or closing.\r\n" +
                           "• For permanent highlighting, use the 'Extract & Tag' tab.";
                     break;
                 case "format":
@@ -982,8 +985,14 @@ namespace EnhancedSearchAddIn
             _toolTip.SetToolTip(label, fits ? null : full);
         }
 
-        private void UpdateReadyHint()
+        private void UpdateStatusHint()
         {
+            if (_showRestoreHint)
+            {
+                FitHint(_lblStatus, _isZh ? "高亮未完全恢复，请重试清除" : "Some highlights remain. Retry Clear.",
+                    _isZh ? "重试清除高亮" : "Retry Clear");
+                return;
+            }
             if (!_showReadyHint) return;
             FitHint(_lblStatus, _isZh ? "就绪 · Ctrl+F 查找 · F3/Shift+F3 跳转" : "Ready · Ctrl+F Find · F3/Shift+F3 Next/Prev",
                 _isZh ? "Ctrl+F 查找" : "Ctrl+F Find");
@@ -1262,7 +1271,7 @@ namespace EnhancedSearchAddIn
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft
             };
-            _lblStatus.SizeChanged += (s, e) => UpdateReadyHint();
+            _lblStatus.SizeChanged += (s, e) => UpdateStatusHint();
             _btnOpenLog = MakeBtn("日志", "link", 22);
             _btnOpenLog.Dock = DockStyle.None;
             _btnOpenLog.AutoSize = true;
@@ -2974,7 +2983,7 @@ namespace EnhancedSearchAddIn
             _toolTip.SetToolTip(_btnSaveFav, _isZh ? "收藏当前模式、查找式与替换式" : "Save current pattern to favorites");
             _toolTip.SetToolTip(_btnDelSaved, _isZh ? "删除当前选中的收藏表达式" : "Remove selected saved pattern");
             _toolTip.SetToolTip(_btnSearch, _isZh ? "执行搜索 (Enter)" : "Search document (Enter)");
-            _toolTip.SetToolTip(_btnHl, _isZh ? "临时高亮所有命中项，可无损一键还原" : "Temporarily highlight all matches (lossless)");
+            _toolTip.SetToolTip(_btnHl, _isZh ? "临时高亮命中项，按 Esc 恢复原色" : "Highlight matches temporarily. Press Esc to restore colors.");
             _toolTip.SetToolTip(_btnClrHl, _isZh ? "恢复所有临时高亮至原始高亮颜色 (Esc)" : "Restore original highlight colors (Esc)");
             _toolTip.SetToolTip(_btnRepOne, _isZh ? "原地替换当前命中并自动跳到下一处，不重扫全文" : "Replace selected match in-place & jump to next");
             _toolTip.SetToolTip(_btnRepAll, _isZh ? "倒序保格式替换全部命中，支持单步 Ctrl+Z 撤销" : "Replace all matches preserving formatting (single Ctrl+Z)");
@@ -3320,8 +3329,11 @@ namespace EnhancedSearchAddIn
                 var r = _adapter.HandleRpc("doc.highlightMatches", new Dictionary<string, object> { { "matches", _matches }, { "color", colKey } }) as Dictionary<string, object>;
                 int c = r != null && r.ContainsKey("count") ? Convert.ToInt32(r["count"]) : 0;
                 string colName = (_cboHlColor != null && _cboHlColor.SelectedItem != null) ? _cboHlColor.SelectedItem.ToString() : colKey;
-                SetStatus(_isZh
-                    ? string.Format("已用「{0}」临时高亮 {1} 处（按 Esc 无损清除）", colName, c)
+                if (c != _matches.Count)
+                    SetStatus(string.Format(_isZh ? "已临时高亮 {0} 处，共 {1} 处匹配" :
+                        "Highlighted {0} of {1} matches", c, _matches.Count), true);
+                else SetStatus(_isZh
+                    ? string.Format("已用「{0}」临时高亮 {1} 处（按 Esc 清除）", colName, c)
                     : string.Format("Highlighted {1} match(es) in {0} (Esc to clear)", colName, c));
             }
             catch (Exception ex) { SetStatus(ex.Message, true); }
@@ -4227,7 +4239,7 @@ namespace EnhancedSearchAddIn
             if (!_isZh && _txtComment.Text == "请复核") _txtComment.Text = "Please review";
             else if (_isZh && _txtComment.Text == "Please review") _txtComment.Text = "请复核";
 
-            UpdateReadyHint();
+            UpdateStatusHint();
 
             RefreshExtractPreview();
             if (userInitiated) PersistData();
@@ -4235,13 +4247,19 @@ namespace EnhancedSearchAddIn
 
         private void SetStatus(string msg, bool isErr = false)
         {
-            if (_showReadyHint)
+            bool hadHint = _showReadyHint || _showRestoreHint;
+            _showReadyHint = false;
+            _showRestoreHint = isErr && msg == WordSearchAdapter.RestorePending;
+            if (_showRestoreHint) UpdateStatusHint();
+            else
             {
-                _showReadyHint = false;
-                _lblStatus.AccessibleName = null;
-                _toolTip.SetToolTip(_lblStatus, null);
+                if (hadHint)
+                {
+                    _lblStatus.AccessibleName = null;
+                    _toolTip.SetToolTip(_lblStatus, null);
+                }
+                _lblStatus.Text = msg;
             }
-            _lblStatus.Text = msg;
             _lblStatus.ForeColor = isErr ? ColDanger : ColAccent;
         }
     }

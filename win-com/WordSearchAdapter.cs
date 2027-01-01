@@ -115,6 +115,14 @@ namespace EnhancedSearchAddIn
             }
         }
 
+        private static object DocumentIdentity(object doc)
+        {
+            if (!Marshal.IsComObject(doc)) return doc;
+            IntPtr unk = Marshal.GetIUnknownForObject(doc);
+            try { return unk.ToInt64().ToString(); }
+            finally { Marshal.Release(unk); }
+        }
+
         private static Tuple<string, object> GetDocKey(dynamic doc)
         {
             string namePart = "";
@@ -123,19 +131,10 @@ namespace EnhancedSearchAddIn
             {
                 try { namePart = Convert.ToString(doc.Name) ?? ""; } catch { }
             }
-            string ptrPart = "";
-            try
-            {
-                if (Marshal.IsComObject(doc))
-                {
-                    IntPtr unk = Marshal.GetIUnknownForObject(doc);
-                    ptrPart = unk.ToInt64().ToString();
-                    Marshal.Release(unk);
-                }
-            }
-            catch { }
             // Retain the object itself when there is no reliable COM identity.
-            return Tuple.Create(namePart, ptrPart.Length > 0 ? (object)ptrPart : (object)doc);
+            object identity = doc;
+            try { identity = DocumentIdentity((object)doc); } catch { }
+            return Tuple.Create(namePart, identity);
         }
 
         private static void EnsureWritableDocument(dynamic doc)
@@ -503,7 +502,7 @@ namespace EnhancedSearchAddIn
             var docKey = GetDocKey(doc);
             if (_batchDocKey != null && !_batchDocKey.Equals(docKey))
                 throw new InvalidOperationException("当前活动文档已切换，已停止批量操作 / Active document changed; batch stopped.");
-            DiscardClosedHighlights();
+            DiscardClosedHighlights(docKey);
             _scanId++;
             foreach (var kv in _segmentRanges) ReleaseCom((object)kv.Value);
             _segmentRanges.Clear();
@@ -899,6 +898,19 @@ namespace EnhancedSearchAddIn
             }
         }
 
+        private static int? ReadHighlight(object range)
+        {
+            try
+            {
+                object value = ((dynamic)range).HighlightColorIndex;
+                if (value == null) return null;
+                int color = Convert.ToInt32(value);
+                if (color != 9999999) return color;
+            }
+            catch { }
+            return null;
+        }
+
         private object HighlightMatches(Dictionary<string, object> p)
         {
             dynamic doc = GetActiveDocument();
@@ -909,7 +921,7 @@ namespace EnhancedSearchAddIn
             var matches = p != null && p.ContainsKey("matches") ? p["matches"] as IEnumerable : null;
             if (matches == null) return new Dictionary<string, object> { { "count", 0 } };
 
-            int count = 0;
+            int first = _tempHighlights.Count;
             bool prevUpdate = true;
             bool prevTrack = false;
             bool undoStarted = false;
@@ -927,14 +939,14 @@ namespace EnhancedSearchAddIn
                     if (sub == null) continue;
                     try
                     {
-                        object original = sub.HighlightColorIndex;
-                        if (original == null || Convert.ToInt32(original) == 9999999) continue;
-                        sub.HighlightColorIndex = hlIndex;
-                        _tempHighlights.Add(new HighlightSnapshot {
-                            Range = sub, OriginalHighlight = Convert.ToInt32(original), DocumentKey = _scannedDocKey
-                        });
+                        int? original = ReadHighlight((object)sub);
+                        if (!original.HasValue) continue;
+                        var snap = new HighlightSnapshot {
+                            Range = sub, OriginalHighlight = original.Value, DocumentKey = _scannedDocKey
+                        };
+                        _tempHighlights.Add(snap);
                         sub = null; // The snapshot now owns the live range.
-                        count++;
+                        snap.Range.HighlightColorIndex = hlIndex;
                     }
                     catch { }
                     finally { ReleaseCom((object)sub); }
@@ -946,26 +958,72 @@ namespace EnhancedSearchAddIn
                 if (prevTrack) { try { doc.TrackRevisions = true; } catch { } }
                 try { _app.ScreenUpdating = prevUpdate; } catch { }
             }
+            // WPS can undo neighboring writes when a content control is locked.
+            // Retain unreadable ranges for a later clear, but don't count them.
+            int count = 0;
+            for (int i = first; i < _tempHighlights.Count; i++)
+            {
+                var snap = _tempHighlights[i];
+                int? actual = ReadHighlight((object)snap.Range);
+                if (actual == hlIndex) count++;
+                else if (actual.HasValue)
+                {
+                    ReleaseCom((object)snap.Range);
+                    snap.Range = null;
+                }
+            }
+            _tempHighlights.RemoveAll(snap => (object)snap.Range == null);
             return new Dictionary<string, object> { { "count", count } };
         }
 
-        private void DiscardClosedHighlights()
+        private HashSet<object> OpenDocumentIds(object active)
         {
+            // A busy host can reject Range.Start even when the document is still
+            // open. Only discard an invalid range if its owner has actually gone.
+            try
+            {
+                dynamic documents = _app.Documents;
+                int n = (int)documents.Count;
+                var ids = new HashSet<object>();
+                for (int i = 1; i <= n; i++) ids.Add(DocumentIdentity((object)documents.Item(i)));
+                if (ids.Count == n && (int)documents.Count == n && ids.Contains(active)) return ids;
+            }
+            catch { }
+            return null;
+        }
+
+        private void DiscardClosedHighlights(Tuple<string, object> active)
+        {
+            HashSet<object> open = null;
+            bool checkedOwners = false;
             _tempHighlights.RemoveAll(snap =>
             {
+                if (Equals(snap.DocumentKey.Item2, active.Item2)) return false;
                 try { if (snap.Range.Start != null) return false; } catch { }
+                if (!checkedOwners)
+                {
+                    open = OpenDocumentIds(active.Item2);
+                    checkedOwners = true;
+                }
+                if (open == null || open.Contains(snap.DocumentKey.Item2)) return false;
                 ReleaseCom((object)snap.Range);
                 return true;
             });
         }
 
+        internal const string RestorePending = "高亮未完全恢复，请重试清除 / Some highlights remain. Retry Clear.";
+
+        private static bool HasOriginalColor(HighlightSnapshot snap)
+        {
+            return ReadHighlight((object)snap.Range) == snap.OriginalHighlight;
+        }
+
         private object ClearTempHighlights()
         {
-            DiscardClosedHighlights();
             if (_tempHighlights.Count == 0) return new Dictionary<string, object> { { "count", 0 } };
-            int count = 0;
             dynamic doc = GetActiveDocument();
             Tuple<string, object> docKey = GetDocKey(doc);
+            DiscardClosedHighlights(docKey);
             var owned = _tempHighlights.FindAll(snap => snap.DocumentKey.Equals(docKey));
             if (owned.Count == 0) return new Dictionary<string, object> { { "count", 0 } };
             EnsureWritableDocument(doc);
@@ -981,13 +1039,10 @@ namespace EnhancedSearchAddIn
                 {
                     try
                     {
-                        snap.Range.HighlightColorIndex = snap.OriginalHighlight;
-                        count++;
+                        if (snap.Range.Start != null) snap.Range.HighlightColorIndex = snap.OriginalHighlight;
                     }
-                    catch { }
-                    finally { ReleaseCom((object)snap.Range); }
+                    catch { } // Confirm the final color after the undo record closes.
                 }
-                _tempHighlights.RemoveAll(snap => snap.DocumentKey.Equals(docKey));
             }
             finally
             {
@@ -995,7 +1050,22 @@ namespace EnhancedSearchAddIn
                 if (doc != null && prevTrack) { try { doc.TrackRevisions = true; } catch { } }
                 try { _app.ScreenUpdating = prevUpdate; } catch { }
             }
-            return new Dictionary<string, object> { { "count", count } };
+            // WPS can roll back a successful write at EndCustomRecord if another
+            // hit was locked. A failed batch must stop before replacing anything.
+            var confirmed = owned.FindAll(HasOriginalColor);
+            if (confirmed.Count != owned.Count && _externalUndoActive)
+            {
+                FinishBatchUndo();
+                confirmed = confirmed.FindAll(HasOriginalColor);
+            }
+            foreach (var snap in confirmed)
+            {
+                ReleaseCom((object)snap.Range);
+                snap.Range = null;
+            }
+            _tempHighlights.RemoveAll(snap => (object)snap.Range == null);
+            if (confirmed.Count != owned.Count) throw new InvalidOperationException(RestorePending);
+            return new Dictionary<string, object> { { "count", confirmed.Count } };
         }
 
         private object BeginUndoGroup(Dictionary<string, object> p)
@@ -1010,14 +1080,19 @@ namespace EnhancedSearchAddIn
             return new Dictionary<string, object> { { "ok", true } };
         }
 
-        private object EndUndoGroup()
+        private void FinishBatchUndo()
         {
-            _batchDocKey = null;
             if (_externalUndoActive)
             {
                 _externalUndoActive = false;
                 try { _app.UndoRecord.EndCustomRecord(); } catch { }
             }
+        }
+
+        private object EndUndoGroup()
+        {
+            _batchDocKey = null;
+            FinishBatchUndo();
             return new Dictionary<string, object> { { "ok", true } };
         }
 

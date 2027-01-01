@@ -330,6 +330,7 @@ describe('Plugin 1: Enhanced Search Engine', () => {
         set HighlightColorIndex(value) {
           if (blocked) throw new Error('locked range');
           writes.push([this.Start, value]);
+          originalColor = value;
         }
       };
     }
@@ -366,8 +367,15 @@ describe('Plugin 1: Enhanced Search Engine', () => {
 
   function syntheticWps(t, extraStoryLength = 0) {
     const fixture = installSyntheticWps(extraStoryLength);
-    t.after(() => { delete global.Application; });
-    require('../wps-js/wps-search-adapter.js');
+    // Each synthetic application owns a separate set of live document ranges.
+    const modulePath = require.resolve('../wps-js/wps-search-adapter.js');
+    delete require.cache[modulePath];
+    t.after(() => {
+      delete require.cache[modulePath];
+      delete global.Application;
+      delete global.WpsSearchHost;
+    });
+    require(modulePath);
     const invoke = global.WpsSearchHost.invoke;
     const scan = (scope = {}) => Engine.runSearch(invoke('doc.extractSegments', scope).segments,
       { mode: 'regex', query: '甲方' }).matches;
@@ -494,6 +502,115 @@ describe('Plugin 1: Enhanced Search Engine', () => {
     app.ActiveDocument = first;
     assert.equal(invoke('doc.clearTempHighlights', {}).count, 0);
     assert.equal(first.Range(2, 4).HighlightColorIndex, 7);
+  });
+
+  it('WPS reports partial clears and retries only outstanding highlights after a host error', t => {
+    const { first, second, app, scan, invoke, replace } = syntheticWps(t);
+    first.Name = second.Name;
+    first.DocID = 101;
+    second.DocID = 102;
+    app.ScreenUpdating = first.TrackRevisions = true;
+    first.Range(5, 7).HighlightColorIndex = 4;
+    const clear = () => invoke('doc.clearTempHighlights');
+    assert.equal(invoke('doc.highlightMatches', { matches: scan(), color: 'yellow' }).count, 2);
+    first.busyRead = 2;
+    app.ActiveDocument = second;
+    const item = app.Documents.Item;
+    app.Documents.Item = () => { throw new Error('Document list unavailable'); };
+    scan();
+    app.Documents.Item = item;
+    first.DocID = 0; // The inactive document temporarily stops reporting its ID.
+    assert.deepEqual(clear(), { count: 0, remainingHighlights: 2 });
+    first.DocID = 101;
+    assert.deepEqual(clear(), { count: 0, remainingHighlights: 2 });
+    app.ActiveDocument = first;
+    assert.throws(clear, /高亮|highlight/i);
+    assert.equal(app.ScreenUpdating, true);
+    assert.equal(first.TrackRevisions, true);
+    delete first.busyRead;
+    assert.equal(first.Range(2, 4).HighlightColorIndex, 7);
+    assert.equal(first.Range(5, 7).HighlightColorIndex, 4);
+    first.Range(5, 7).HighlightColorIndex = 6;
+    const matches = scan();
+    first.busyWrite = 2;
+    assert.throws(() => invoke('doc.highlightMatches', { matches }), /高亮|highlight/i);
+    assert.throws(() => replace(matches[0]), /高亮|highlight/i);
+    delete first.busyWrite;
+    first.ignoredWrite = 2;
+    assert.throws(clear, /高亮|highlight/i);
+    delete first.ignoredWrite;
+    assert.deepEqual(clear(), { count: 1, remainingHighlights: 0 });
+    assert.deepEqual(clear(), { count: 0, remainingHighlights: 0 });
+    assert.equal(first.Range(2, 4).HighlightColorIndex, 3);
+    assert.equal(first.Range(5, 7).HighlightColorIndex, 6);
+    assert.equal(second.Range(2, 4).HighlightColorIndex, 3);
+    assert.deepEqual(first.writes, []);
+    assert.equal(app.ScreenUpdating, true);
+    assert.equal(first.TrackRevisions, true);
+  });
+
+  it('WPS retries writes rolled back when the host closes a failed undo record', t => {
+    const { first, app, scan, invoke, replace } = syntheticWps(t);
+    const matches = scan();
+    const a = first.Range(2, 4), b = first.Range(5, 7);
+    b.HighlightColorIndex = 4;
+    let ends = 0;
+    app.UndoRecord = {
+      StartCustomRecord() {},
+      EndCustomRecord() {
+        ends++;
+        if (first.busyWrite === 2) b.HighlightColorIndex = 7;
+      }
+    };
+    for (const op of ['clear', 'highlight', 'replace', 'batch']) {
+      const highlight = () => invoke('doc.highlightMatches', { matches, color: 'yellow' });
+      const clear = () => invoke('doc.clearTempHighlights');
+      assert.equal(highlight().count, 2);
+      first.busyWrite = 2;
+      const before = ends;
+      if (op === 'batch') invoke('doc.beginUndoGroup');
+      try {
+        assert.throws(op === 'clear' ? clear : op === 'highlight' ? highlight : () => replace(matches[0]), /高亮|highlight/i);
+      } finally {
+        if (op === 'batch') invoke('doc.endUndoGroup');
+      }
+      assert.equal(ends, before + 1);
+      assert.equal(a.HighlightColorIndex, 7);
+      assert.equal(b.HighlightColorIndex, 7);
+      delete first.busyWrite;
+      assert.deepEqual(clear(), { count: 2, remainingHighlights: 0 });
+      assert.equal(a.HighlightColorIndex, 3);
+      assert.equal(b.HighlightColorIndex, 4);
+      assert.deepEqual(first.writes, []);
+    }
+  });
+
+  it('WPS skips rolled-back or ignored highlights and preserves later manual colors', t => {
+    const { first, app, scan, invoke } = syntheticWps(t);
+    const matches = scan();
+    const a = first.Range(2, 4), b = first.Range(5, 7);
+    b.HighlightColorIndex = 4;
+    app.UndoRecord = {
+      StartCustomRecord() {},
+      EndCustomRecord() {
+        if (first.busyWrite === 2) b.HighlightColorIndex = 4;
+      }
+    };
+    const highlight = () => invoke('doc.highlightMatches', { matches });
+    const clear = () => invoke('doc.clearTempHighlights');
+    first.busyWrite = 2;
+    assert.deepEqual(highlight(), { count: 0, remainingHighlights: 0 });
+    delete first.busyWrite;
+    b.HighlightColorIndex = 6;
+    assert.deepEqual(clear(), { count: 0, remainingHighlights: 0 });
+    assert.equal(b.HighlightColorIndex, 6);
+    first.ignoredWrite = 5;
+    assert.deepEqual(highlight(), { count: 1, remainingHighlights: 1 });
+    delete first.ignoredWrite;
+    b.HighlightColorIndex = 5;
+    assert.deepEqual(clear(), { count: 1, remainingHighlights: 0 });
+    assert.equal(a.HighlightColorIndex, 3);
+    assert.equal(b.HighlightColorIndex, 5);
   });
 
   it('WPS leaves a mixed-color duplicate intact when highlighting the other match', t => {

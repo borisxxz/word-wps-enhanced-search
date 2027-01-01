@@ -8,7 +8,11 @@ module.exports = function installSyntheticWps(extraStoryLength = 0) {
     const visibleStart = origin + extraStoryLength;
     function range(start = origin, end = visibleStart + doc.text.length) {
       return {
-        get Start() { if (doc.closed) throw new Error('Document closed'); return start; },
+        get Start() {
+          if (doc.closed) throw new Error('Document closed');
+          if (doc.busyRead === start) throw new Error('Host busy');
+          return start;
+        },
         End: end,
         get StoryType() { return doc.storyType || 1; },
         get HighlightColorIndex() {
@@ -17,6 +21,8 @@ module.exports = function installSyntheticWps(extraStoryLength = 0) {
           return color;
         },
         set HighlightColorIndex(value) {
+          if (doc.busyWrite === start) throw new Error('Write rejected');
+          if (doc.ignoredWrite === start) return;
           for (let i = this.Start; i < this.End; i++) colors.set(i, value);
         },
         get Duplicate() { return range(this.Start, this.End); },
@@ -40,9 +46,10 @@ module.exports = function installSyntheticWps(extraStoryLength = 0) {
 
   const first = makeDocument('first.docx');
   const second = makeDocument('second.docx');
+  const open = () => [first, second].filter(doc => !doc.closed);
   const app = globalThis.Application = {
     ActiveDocument: first,
-    Documents: { Count: 2, Item: i => [first, second][i - 1] },
+    Documents: { get Count() { return open().length; }, Item: i => open()[i - 1] },
     ActiveWindow: { ActivePane: { View: {} }, ScrollIntoView() {} }
   };
   return { first, second, app, makeDocument };

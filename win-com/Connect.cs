@@ -85,7 +85,7 @@ namespace EnhancedSearchAddIn
         <group id='GrpEnhancedSearchMain' label='搜索与清洗'>
           <button id='BtnEsTogglePane' label='增强搜索面板' size='large' getImage='GetRibbonImage' onAction='OnToggleSearchPane' screentip='打开或关闭零浏览器增强搜索侧边栏（Rust 高性能引擎）' />
           <button id='BtnEsBatch' label='批量清洗方案' size='large' getImage='GetRibbonImage' onAction='OnOpenBatchClean' screentip='打开多规则批量正则清洗方案（支持单步 Ctrl+Z 撤销）' />
-          <button id='BtnEsClearHl' label='清除临时高亮' size='normal' getImage='GetRibbonImage' onAction='OnClearHighlights' screentip='无损恢复所有临时搜索高亮至原始高亮颜色' />
+          <button id='BtnEsClearHl' label='清除临时高亮' size='normal' getImage='GetRibbonImage' onAction='OnClearHighlights' screentip='恢复当前文档的原始高亮颜色，保存前请核对' />
           <button id='BtnEsRegexRef' label='正则语法表' size='normal' getImage='GetRibbonImage' onAction='OnOpenRegexRef' screentip='打开内置正则表达式语法速查表（支持筛选与一键插入）' />
         </group>
       </tab>
@@ -353,7 +353,8 @@ namespace EnhancedSearchAddIn
             }
             else if (_adapter != null)
             {
-                try { _adapter.HandleRpc("doc.clearTempHighlights", null); } catch { }
+                try { _adapter.HandleRpc("doc.clearTempHighlights", null); }
+                catch (Exception ex) { DiagLog.Warn("Ribbon", "Clear highlights failed: " + ex.Message); }
             }
         }
     }

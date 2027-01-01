@@ -415,6 +415,20 @@ try {
     # An empty search or preview is distinct from the initial instructions.
     $type.GetField('_resultOptions',$flags).SetValue($pane,'{}')
     $type.GetField('_batchSummaryIsDefault',$flags).SetValue($pane,$false)
+    $restoreMessage = [EnhancedSearchAddIn.WordSearchAdapter].GetField('RestorePending', [Reflection.BindingFlags]'Static,NonPublic').GetRawConstantValue()
+    $type.GetMethod('SetStatus',$flags).Invoke($pane,@($restoreMessage,$true))
+    foreach ($width in 240,640) {
+        $size = "$width x 300"
+        if (![PaneScrollStyle]::Resize($hostForm.Handle, ($width*$scale), (300*$scale))) { throw "Cannot test restore hint at $size" }
+        foreach ($zh in $true,$false) {
+            $type.GetField('_isZh',$flags).SetValue($pane,$zh)
+            [void]$type.GetMethod('ApplyLanguage',$flags).Invoke($pane,@($false))
+            [Windows.Forms.Application]::DoEvents()
+            $pattern = if ($zh) { '\u91cd\u8bd5\u6e05\u9664' } else { 'Retry Clear' }
+            Assert-Hint '_lblStatus' $pattern
+        }
+    }
+    Write-LayoutResult 'PASS retry clear action and full accessible status in both languages'
     $type.GetMethod('SetStatus',$flags).Invoke($pane,@('Test error',$true))
     foreach ($size in '240x300','640x720') {
         $width,$height = $size.Split('x')

@@ -154,14 +154,100 @@ function Test-BodyAndHighlights {
         Assert-RangeCheck (![IsolatedInput]::Escape($editor,$false) -and $a.Range(2, 4).HighlightColorIndex -eq 7) 'Esc was consumed in B with highlights only in A.'
         Switch-TestDocument $a
         Assert-RangeCheck (![IsolatedInput]::Escape($editor,$true) -and $a.Range(2, 4).HighlightColorIndex -eq 7) 'Ctrl+Esc cleared a highlight.'
+        $a.Protect(3, $false, '')
+        try {
+            Assert-RangeCheck ($a.ProtectionType -eq 3) 'Expected read-only protection.'
+            $rejected = $false
+            try { Invoke-Document clearTempHighlights | Out-Null }
+            catch {
+                if ($_.Exception.Message -notmatch 'Document is (protected against editing|Read-Only)') { throw }
+                $rejected = $true
+            }
+            Assert-RangeCheck ($rejected -and $a.Range(2, 4).HighlightColorIndex -eq 7) 'Cleared a protected document.'
+        } finally { $a.Unprotect('') }
         $handled = [IsolatedInput]::Escape($editor,$false)
         $colorA = $a.Range(2, 4).HighlightColorIndex
         $colorB = $b.Range(2, 4).HighlightColorIndex
         Assert-RangeCheck ($handled -and $colorA -eq 4 -and $colorB -eq 3) "Esc restore failed, handled=$handled A=$colorA B=$colorB."
         Assert-RangeCheck (![IsolatedInput]::Escape($editor,$false)) 'Esc still handled after both highlights were cleared.'
         Write-Host "[$HostApp] PASS Ctrl+Esc preserved highlights, plain Esc restored only A, A=$colorA B=$colorB"
+        Write-Host "[$HostApp] PASS protected document retained highlights for retry"
     } finally { $pane.Dispose() }
     Write-Host "[$HostApp] PASS same-name switch, previous scan, mixed colors, independent highlights and pane Esc"
+}
+
+function Test-LockedHighlights {
+    Switch-TestDocument $a
+    $a.Content.Text = 'AAxxAA'
+    $cc = $a.ContentControls.Add(0, $a.Range(0,2))
+    $start = $cc.Range.Start
+    $end = $a.Content.End - 1
+    $one = $a.Range($start, ($start + 2))
+    $two = $a.Range(($end - 2), $end)
+    $body = $a.Content.Text
+    Assert-RangeCheck ($one.Text -ceq 'AA' -and $two.Text -ceq 'AA') 'Invalid content control fixture.'
+    $pane = [EnhancedSearchAddIn.SearchPaneControl]::new()
+    try {
+        $flags = [Reflection.BindingFlags]'Instance,NonPublic'
+        $pane.GetType().GetField('_adapter', $flags).SetValue($pane, $adapter)
+        $editor = $pane.GetType().GetField('_txtQuery', $flags).GetValue($pane)
+        $status = $pane.GetType().GetField('_lblStatus', $flags).GetValue($pane)
+        # A locked hit can also roll back a successful neighboring highlight.
+        $one.HighlightColorIndex = 3
+        $two.HighlightColorIndex = 4
+        $cc.LockContents = $true
+        try {
+            $hits = @(Find-TestHits 'body' 'AA')
+            $hl = Invoke-Document highlightMatches @{ matches = $hits; color = 'yellow' }
+            $after = $a.Range(($end - 2), $end).HighlightColorIndex
+            $applied = if ($after -eq 7) { 1 } else { 0 }
+            Assert-RangeCheck ($one.HighlightColorIndex -eq 3 -and $after -in 4,7 -and $hl['count'] -eq $applied) 'Counted a rolled-back highlight.'
+        } finally { $cc.LockContents = $false }
+        if (!$applied) { $two.HighlightColorIndex = 6 }
+        $expected = if ($applied) { 4 } else { 6 }
+        $result = Invoke-Document clearTempHighlights
+        Assert-RangeCheck ($result['count'] -eq $applied -and $one.HighlightColorIndex -eq 3 -and
+            $two.HighlightColorIndex -eq $expected -and $a.Content.Text -ceq $body) 'Clear modified an unhighlighted hit.'
+        Write-Host "[$HostApp] PASS confirmed $applied highlights with a locked hit, final 3/$expected"
+        foreach ($mode in 'Esc','Batch') {
+            $one.HighlightColorIndex = 3
+            $two.HighlightColorIndex = 4
+            $hits = @(Find-TestHits 'body' 'AA')
+            $hl = Invoke-Document highlightMatches @{ matches = $hits; color = 'yellow' }
+            Assert-RangeCheck ($hl['count'] -eq 2 -and $one.HighlightColorIndex -eq 7 -and
+                $two.HighlightColorIndex -eq 7) 'Expected two temporary highlights.'
+            $cc.LockContents = $true
+            try {
+                if ($mode -eq 'Esc') {
+                    Assert-RangeCheck ([IsolatedInput]::Escape($editor,$false) -and
+                        $status.AccessibleName -match '重试清除|Retry Clear') 'Esc did not report an incomplete restore.'
+                } else {
+                    Invoke-Document beginUndoGroup @{ label = 'Locked highlight test' } | Out-Null
+                    $rejected = $false
+                    try { Test-Replacement $hits[1] 'ZZ' 1 }
+                    catch {
+                        if ($_.Exception.Message -notmatch 'highlights remain') { throw }
+                        $rejected = $true
+                    } finally { Invoke-Document endUndoGroup | Out-Null }
+                    Assert-RangeCheck $rejected 'A batch continued after a failed restore.'
+                }
+                # Word can keep the successful write. WPS can roll it back at EndCustomRecord.
+                $after = $a.Range(($end - 2), $end).HighlightColorIndex
+                Assert-RangeCheck ($one.HighlightColorIndex -eq 7 -and $after -in 4,7 -and
+                    $a.Content.Text -ceq $body) 'A locked hit or document text was modified.'
+            } finally { $cc.LockContents = $false }
+            if ($after -eq 4) { $two.HighlightColorIndex = 6 } # A manual edit must survive the retry.
+            $expected = if ($after -eq 4) { 6 } else { 4 }
+            Assert-RangeCheck ([IsolatedInput]::Escape($editor,$false) -and $one.HighlightColorIndex -eq 3 -and
+                $two.HighlightColorIndex -eq $expected -and $a.Content.Text -ceq $body -and
+                $status.AccessibleName -notmatch '重试清除|Retry Clear') 'Retry did not restore only the pending hits.'
+            Assert-RangeCheck (![IsolatedInput]::Escape($editor,$false)) 'Retry retained completed highlights.'
+            Write-Host "[$HostApp] PASS $mode locked highlight retry, after lock 7/$after, final 3/$expected"
+        }
+    } finally {
+        $pane.Dispose()
+        $cc.Delete($false)
+    }
 }
 
 function Test-Selection {
@@ -304,6 +390,7 @@ try {
 
     Test-BatchSwitch
     Test-BodyAndHighlights
+    Test-LockedHighlights
     Test-Selection
     Test-HeadersAndFooters
     [IsolatedDiagnostics]::Verify($dir)

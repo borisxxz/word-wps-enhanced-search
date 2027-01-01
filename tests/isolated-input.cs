@@ -21,12 +21,19 @@ public static class IsolatedInput
         var local = (byte[])saved.Clone();
         foreach (int key in new[] { 16, 17, 18, 160, 161, 162, 163, 164, 165 }) local[key] = 0;
         if (ctrl) local[17] = local[162] = 0x80;
-        if (!SetKeyboardState(local)) throw new InvalidOperationException("Cannot set test thread modifiers.");
         try
         {
-            if (Control.ModifierKeys != (ctrl ? Keys.Control : Keys.None))
-                throw new InvalidOperationException("Unexpected test thread modifiers.");
-            return dispatch();
+            // Queue processing during setup can refresh the modifier state.
+            // Retry setup only. Never send the actual key more than once.
+            Keys expected = ctrl ? Keys.Control : Keys.None;
+            Keys actual = Keys.None;
+            for (int i = 0; i < 3; i++)
+            {
+                if (!SetKeyboardState(local)) throw new InvalidOperationException("Cannot set test thread modifiers.");
+                actual = Control.ModifierKeys;
+                if (actual == expected) return dispatch();
+            }
+            throw new InvalidOperationException("Expected test thread modifiers " + expected + ", got " + actual + ".");
         }
         finally
         {

@@ -15,7 +15,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 
 - `Inventory` 只读查看当前注册表视图中可用的宿主、版本和可执行文件架构。另一视图的注册可能不同。
 - `Displays` 在每块屏幕上创建一个隐藏测量窗口，打印物理边界、工作区与有效 DPI。多屏优先选择 DPI 不同且工作区都至少 1000×680 的一对。使用 `-RequireMixedDpi` 可在启动 Word 之前单独确认条件，不具备时返回非零退出码。
-- `Offline` 校验包内文件、运行 Rust 接口和文档切换测试，再用独立桌面检查深色 200% 的 WinForms 布局。64 位系统运行 x86 和 x64，32 位系统只运行 x86。原生接口、适配器和范围测试把插件诊断日志写入临时测试目录，结束后删除。
+- `Offline` 校验包内文件、运行 Rust 接口和文档切换测试，再用独立桌面检查深色 200% 的 WinForms 布局。适配器测试模拟读取失败、写入被拒和写入未生效，核对部分清除后只重试剩余高亮，并阻止覆盖原色的操作。64 位系统运行 x86 和 x64，32 位系统只运行 x86。原生接口、适配器和范围测试把插件诊断日志写入临时测试目录，结束后删除。
 - `Layout` 在可用架构上依次运行两种配色和五档模拟缩放。64 位 Windows 共 20 轮。每轮在同一个面板模拟 100% 到 200% 再返回时的可用空间，逐步检查查询、已展开的筛选、焦点和首个方向键。实际窗口 DPI 另列。系统缩放不会改变。
 
 ### Windows 安装、升级、卸载与偏好
@@ -88,6 +88,8 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp Word
 ```
 
+范围测试只对合成文档加锁和解锁。先启用只读保护，再单独锁住一个内容控件。检查临时高亮数与实际颜色一致、受保护时保留原色记录、按 Esc 提示重试、批量替换遇到未恢复高亮时停止。部分宿主会在结束撤销组时回滚另一处已经成功的改色。解锁后应恢复所有仍为临时颜色的位置，已恢复位置上的手工改色应保留。查看 `Esc locked highlight retry` 和 `Batch locked highlight retry` 两条记录。
+
 ### macOS 与 Linux 的 WPS 文字
 
 先用 Python 3 和 Bash 在临时用户目录验证安装脚本。脚本会核对 `publish.xml`、停用状态、损坏配置、重复注册、文件修复、卸载和其他插件保留情况。只模拟另一操作系统的路径，不会启动 WPS。可在 macOS、Linux 或 WSL 中执行。
@@ -115,7 +117,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\wps-profile-smok
 
 ### 可选浏览器回归
 
-有 Node.js 22、Playwright 和 Edge 时，可执行以下离线回归。若 Playwright 不在默认模块路径，设置 `PW_LIB` 指向已安装的 Playwright 模块。浏览器检查 Meta 键事件及模拟文档，真实宿主是否分发快捷键仍需实测。
+有 Node.js 22、Playwright 和 Edge 时，可执行以下离线回归。若 Playwright 不在默认模块路径，设置 `PW_LIB` 指向已安装的 Playwright 模块。Node 用模拟文档检查切窗、文档编号暂不可用和部分高亮恢复。浏览器测试模拟一次清除失败，切换语言后再按 Esc 并核对原色，同时检查 Meta 键事件。真实宿主是否分发快捷键仍需实测。
 
 ```sh
 node --test tests/search-engine.test.js
