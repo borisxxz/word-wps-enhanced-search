@@ -32,19 +32,26 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 
 ## 安装与使用 / Quick Install
 
-### Windows（Word + WPS 64/32 位通用，推荐下载 GUI 安装包）
-1. 前往 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest)（或国内镜像 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases)）下载最新版 **`WordEnhancedSearch-Setup-v1.2.0.exe`**（内置 **x64 + x86** 双架构 Rust 原生核心，自动适配 64 位与 32 位 Word / WPS）。
-2. 双击运行图形化安装向导（**无需管理员权限**，自动检测本机 Word 与 WPS 并以无损方式写入 WPS `AddinsWL` 白名单，绝不影响其他插件）。
-3. 打开 Microsoft Word 或 WPS 文字，即可在顶部功能区看到 **「增强搜索 / Enhanced Search」** 选项卡。
-4. 如需卸载：直接在 Windows **「设置 → 应用 → 已安装的应用」** 中点击卸载，或重新运行安装程序选择卸载。
+### Windows 的 Word 与 WPS 文字
 
-> **WPS 首次提示**：如果 WPS 首次未加载第三方 COM 插件，请在 WPS「文件 → 选项 → 信任中心」勾选 **“启用所有第三方 COM 加载项”** 后重启 WPS。
+1. 在 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases) 选择版本，下载 `WordEnhancedSearch-Setup-v<版本>.exe` 和同一版本的 `SHA256SUMS.txt`。核对来源和 SHA-256 后再安装。下文的安装修复以当前源码构建为准，已发布的旧包行为可能不同。
+2. 保存文档并退出 Word 与 WPS。安装向导按当前用户注册，建议使用默认位置或单独的空目录。勾选 WPS 时会共用 Word 加载项注册并把本插件标识加入 WPS 的两处 `AddinsWL`。只使用 Word 时可以取消 WPS。
+3. 重开选中的宿主，检查功能区的「增强搜索 / Enhanced Search」。若未出现，先核对该插件的加载状态和组织策略，见下方常见问题。
+4. 使用本版安装器在原目录升级。默认保留自动加载状态、收藏、清洗方案及是否显示卸载入口等选择。需要换目录时，先按下方说明安全卸载。
 
-### macOS / Linux（WPS 文字 JSAPI 离线版）
+> **使用 v1.2.0 的用户请先检查安装目录。** 旧版卸载可能递归删除整个目录及其中的其他文件。如果安装目录混有文档或其他程序，先把重要文件备份到目录外。不要直接运行旧卸载程序。使用带有按文件清单卸载修复的新版安装器在原位置升级，确认版本后再卸载。
+
+### macOS / Linux 的 WPS 文字
+
+准备 Bash、Python 3 和已构建的 `dist/wps-js`。在独立目录完整解压后退出 WPS，再从项目或包的根目录运行以下命令。
+
 ```bash
-chmod +x installers/install-wps-js.sh installers/uninstall-wps-js.sh
-./installers/install-wps-js.sh
+bash installers/install-wps-js.sh
+# 如需卸载，退出 WPS 后执行
+# bash installers/uninstall-wps-js.sh
 ```
+
+保留安装时的包，卸载会据此核对文件。重复安装修复缺失文件，保留已停用的注册状态。若 `publish.xml` 损坏，脚本会停止。先备份并修复该配置，避免覆盖其他插件的记录。
 
 ---
 
@@ -90,22 +97,25 @@ chmod +x installers/install-wps-js.sh installers/uninstall-wps-js.sh
 ### 编译插件与单文件 GUI 安装包
 ```powershell
 # 1. 编译 Rust 核心（x64 + x86 双架构）+ C# COM 插件 + WPS JSAPI 产物
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -RequireX86
 
 # 2. 验证 64 位与 32 位原生 FFI 加载
-powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1
+powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
 
-# 3. 打包单文件图形化安装包（输出到 dist\WordEnhancedSearch-Setup-v1.2.0.exe）
+# 3. 打包单文件图形化安装包（输出到 dist 目录）
 powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
 ```
 
-### 静默安装 / 卸载参数（适合批量部署）
-```powershell
-WordEnhancedSearch-Setup-v1.2.0.exe --silent
-WordEnhancedSearch-Setup-v1.2.0.exe --silent --dir="D:\Tools\WordEnhancedSearch"
-WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent
-WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
-```
+### 静默安装和卸载
+
+以下参数会实际改动运行用户的配置。先核对安装包版本和校验值。静默首次安装默认注册 Word 和 WPS 并创建应用列表入口，如需选择宿主请用向导。升级时建议省略 `--dir` 沿用已注册的路径。进程退出码 0 表示成功，1 表示操作失败。
+
+| 用途 | 传给安装程序的参数 |
+| --- | --- |
+| 安装或原目录升级 | `--silent` |
+| 首次安装到指定目录 | `--silent --dir="D:\Tools\WordEnhancedSearch"` |
+| 卸载并保留数据 | `--uninstall --silent` |
+| 卸载并清除本插件的本地设置、收藏、方案、历史和日志 | `--uninstall --silent --purge` |
 
 ### 搜索结果与文档切换
 
@@ -121,9 +131,9 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 
 ### 离线验收包
 
-完成双架构构建后，在仓库根目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\build-acceptance.ps1`，生成 `dist\EnhancedSearch-acceptance.zip`。如需保留旧包，用 `-OutputPath` 指定新的 ZIP 路径。
+完成双架构构建后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\build-acceptance.ps1` 生成 `dist\EnhancedSearch-acceptance.zip`。加 `-SetupPath` 指定本次构建的 `dist` 下的安装 EXE，即可包含安装器验收。用 `-OutputPath` 指定新 ZIP 路径，旧包不会被覆盖。
 
-按[验收说明](ACCEPTANCE.md)解压到新目录。默认检查校验值、两种原生架构和深色 200% 布局，无需启动 Office。真机检查要求实际宿主位数与目标相符。32 位 PowerShell 调用 64 位 Office、临时目录模拟 macOS 路径和浏览器模拟 WPS 文档各自单列。
+按[验收说明](ACCEPTANCE.md)解压到新目录。`-Check Offline` 校验文件、原生架构、偏好和布局。完整包的 `-Check Installer` 与 `-Check Wizard` 在隔离注册表和临时目录中运行，无需安装到日常配置。脚本客户端位数、真实宿主位数、操作系统路径模拟和浏览器检查应分开记录。
 
 ### WPS JSAPI 高亮与标注验收（开发版）
 
@@ -192,29 +202,27 @@ powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 <details>
 <summary><b>1. 双击安装包时 Windows 弹出“Windows 已保护你的电脑（SmartScreen）”怎么办？</b></summary>
 
-本项目为个人免费开源软件，暂未购买商业代码签名证书，新发布版本在 Windows Defender SmartScreen 首次打开时可能出现蓝色安全提示：
-1. 点击弹窗上的 **「更多信息」** → **「仍要运行」** 即可继续安装。
-2. 如需核验安装包未被篡改，可在 PowerShell 运行 `Get-FileHash .\WordEnhancedSearch-Setup-v1.2.0.exe -Algorithm SHA256`，与 Release 页面附带的 `SHA256SUMS.txt` 逐位比对；也可自行克隆源码执行 `build.ps1` 本地构建。
+本项目的本地构建没有代码签名。先检查下载来源和组织策略，用 PowerShell 的 `Get-FileHash -Algorithm SHA256 -LiteralPath <安装包路径>` 与可信渠道提供的同版本校验值比对。来源不明或校验不符时停止安装。也可以审阅源码后自行构建。
 </details>
 
 <details>
 <summary><b>2. WPS 文字安装后顶部没有出现「增强搜索」选项卡？</b></summary>
 
-1. **彻底重启 WPS**：关闭所有 WPS 文档后，检查任务栏右下角系统托盘，右键 WPS 图标选择 **退出**，再重新打开。
-2. **开启 COM 加载项信任**：进入 WPS「文件 → 选项 → 信任中心」，勾选 **“启用所有第三方 COM 加载项”** 并重启。
-3. **确认位数兼容**：请使用 **`v1.2.0` 及以上版本**（内置 `x64 + x86` 双架构核心，自动适配 64 位与 32 位 WPS）。
+1. 保存文档，退出 WPS 后重新打开。
+2. 确认向导勾选了 WPS，核对加载项列表中「增强搜索」的状态。无需为此放开所有第三方插件。若组织策略限制了加载，请联系管理员。
+3. 核对安装包中包含与 WPS 宿主位数相同的原生核心。
 </details>
 
 <details>
 <summary><b>3. Word 中插件偶发未加载或被自动禁用怎么办？</b></summary>
 
-安装程序已自动写入 Office `DoNotDisableAddinList` 防禁用保护并清理历史崩溃记录；如公司组策略限制了加载项，可在 Word「文件 → 选项 → 加载项 → 底部管理选择 `COM 加载项` → 转到」中重新勾选 **增强搜索**。
+在 Word 的「文件 → 选项 → 加载项」中查看「COM 加载项」和「禁用项目」。当前构建升级时保留已有 `LoadBehavior`，不清除崩溃记录，也不添加强制加载例外。若宿主因崩溃停用插件，先排查原因，再决定是否重新启用。组织策略请交由管理员处理。
 </details>
 
 <details>
 <summary><b>4. 没学过正则，常用高频表达式怎么快速上手？</b></summary>
 
-打开插件第 4 个标签页 **「正则语法 / Regex Ref」**（或点击顶部功能区 **「正则语法表」**），内置 **67 条** 分类规则与 **10 条复合实战配方**，双击任意一行即可直接插入查找框：
+打开插件第 4 个标签页 **「正则语法 / Regex Ref」**（或点击顶部功能区 **「正则语法表」**），内置 **67 条** 分类规则与 **10 条复合实战配方**。双击任意一行即可插入查找框。
 - **行首指定词到指定字结尾**：`^开头词[^\r\n结尾字]*结尾字`
 - **行首指定词到整行结束**：`^开头词[^\r\n]*`
 - **提取中文括号内文本（不含括号）**：`(?<=（)[^）]+(?=）)`
@@ -224,7 +232,7 @@ powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 <details>
 <summary><b>5. 如何彻底卸载？会不会影响其他已装插件？</b></summary>
 
-打开 Windows **「设置 → 应用 → 已安装的应用」** 找到「增强搜索 (Enhanced Search)」点击卸载即可（也可重新运行安装 `.exe` 选择卸载）。卸载过程采用精确键值移除，**绝不清空** WPS `AddinsWL` 中其他插件的白名单记录；卸载时可自主勾选是否同步清除本地收藏表达式与日志。
+先确认使用带有文件清单修复的版本。若使用旧版，请先看安装说明中的混用目录风险。当前构建可从 Windows「已安装的应用」、安装目录中的 `Uninstall.exe` 或安装向导卸载。卸载只移除登记的插件文件和本插件的注册项，保留经修改的文件和其他插件的加载许可。原位升级时，已修改的同名文件会留在带 `.setup-*` 后缀的备份中。默认保留设置和日志，选中清理数据后才删除指定数据文件。
 </details>
 
 <details>

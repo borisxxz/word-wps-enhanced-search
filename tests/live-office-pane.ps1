@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('Word', 'WPS', 'Layout')][string]$HostApp,
     [switch]$AllowTemporaryWpsEntry,
     [switch]$TraceStartup,
+    [switch]$PreferencesOnly,
     [switch]$CrossScreen,
     [ValidatePattern('\A[0-9a-f]{16}\z')][string]$TestId = [guid]::NewGuid().ToString('N').Substring(0, 16),
     [ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System',
@@ -15,6 +16,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if ($CrossScreen -and $HostApp -ne 'Word') { throw 'Use -HostApp Word for -CrossScreen.' }
+if ($PreferencesOnly -and $HostApp -ne 'Layout') { throw 'Use -HostApp Layout for -PreferencesOnly.' }
 if ($HostApp -eq 'WPS' -and !$AllowTemporaryWpsEntry) {
     throw 'WPS needs explicit permission via -AllowTemporaryWpsEntry for one temporary AddinsWL value.'
 }
@@ -89,6 +91,12 @@ try {
     if ($LASTEXITCODE) { throw "Could not compile the private $HostApp test copy." }
 
     Write-Host "$HostApp $arch $($image.Version) test $name (theme $Theme, scale $ScalePercent, 0 means system)"
+    if ($HostApp -eq 'Layout' -and ($PreferencesOnly -or $ScalePercent -eq 200)) {
+        # A short-lived process keeps the private DLL unlocked for cleanup. No windows are shown.
+        & $hostExe -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'preferences-smoke.ps1') -BinDir $dir
+        if ($LASTEXITCODE) { throw 'Private preferences check failed.' }
+        if ($PreferencesOnly) { return }
+    }
     $driver = Join-Path $dir 'PaneSmoke.exe'
     $tests = @('office-pane-smoke.cs', 'wps-pane-smoke.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     if ($CrossScreen) {

@@ -46,3 +46,36 @@ function Get-OfficeHostImage {
         Architecture = Get-OfficeImageArchitecture -Path $file.FullName
     }
 }
+
+function Initialize-OfficeSmokeWindow {
+if (!('RangeSmokeWindow' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RangeSmokeWindow {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder path, ref int length);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static string ImagePath(int pid) {
+        var process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+        try {
+            int length = 32768;
+            var path = new System.Text.StringBuilder(length);
+            if (!QueryFullProcessImageName(process, 0, path, ref length)) throw new System.ComponentModel.Win32Exception();
+            return path.ToString();
+        } finally { CloseHandle(process); }
+    }
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
+    public static int ProcessId(int hwnd) {
+        int pid;
+        GetWindowThreadProcessId(new IntPtr(hwnd), out pid);
+        return pid;
+    }
+}
+'@
+}
+}

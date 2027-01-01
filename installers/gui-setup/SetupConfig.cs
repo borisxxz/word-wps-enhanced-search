@@ -42,17 +42,17 @@ namespace PluginSetup
         public static readonly Color BrandSoftBorder = Color.FromArgb(191, 219, 254);
 
         public static readonly string[] HighlightsZh = {
-            "• 四种搜索模式：正则+中文宏、布尔/NEAR 邻近、简繁模糊与仅按格式查找",
-            "• 原位保格式替换、多规则批量清洗（具体命中预演 + 单步 Ctrl+Z 撤销）",
-            "• 内置 67 条正则语法与复合实战速查表，支持 7 色无损高亮与一键导出",
-            "• Rust 原生引擎 + 零浏览器架构，免管理员安装，同时支持 64/32 位 Word 与 WPS"
+            "• 用正则、布尔、模糊或格式条件查找内容",
+            "• 替换时保留格式，批量清洗前可预览命中",
+            "• 查阅正则示例，选择高亮颜色或导出结果",
+            "• 在 32 位和 64 位 Word、WPS 文字中本地运行"
         };
 
         public static readonly string[] HighlightsEn = {
-            "• Four search modes: Regex + Macros, Boolean / NEAR, SC/TC Fuzzy & Format-Only",
-            "• Format-preserving replace & multi-rule Batch Clean (concrete preview + single Ctrl+Z)",
-            "• Built-in 67-entry Regex Reference & Recipes table, 7-color lossless highlights & export",
-            "• Native Rust core + zero-browser UI, no admin needed, for 64/32-bit Word & WPS"
+            "• Search by regex, Boolean rules, fuzzy text or formatting",
+            "• Preview batch edits and keep formatting during replacements",
+            "• Look up regex examples, highlight matches or export results",
+            "• Runs locally in 32-bit and 64-bit Word and WPS Writer"
         };
 
         public static void DrawBrandEmblem(Graphics g, float x, float y, float size)

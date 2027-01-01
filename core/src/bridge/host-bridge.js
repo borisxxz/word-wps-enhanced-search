@@ -7,6 +7,45 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
+  // WPS and the offline preview keep separate sets of settings in localStorage.
+  // Compare each edited list with the one originally loaded by this pane.
+  function updateLocalStorage(prefix, params) {
+    function read(key) {
+      var raw = localStorage.getItem(prefix + key);
+      return raw === null ? null : JSON.parse(raw);
+    }
+
+    var items = params.items || {};
+    var writes = {};
+    ['savedPatterns', 'batchProfiles'].forEach(function (key) {
+      if (Array.isArray(items[key])) writes[key] = items[key];
+    });
+    var lists = Object.keys(writes);
+    for (var i = 0; i < lists.length; i++) {
+      var key = lists[i];
+      var latest = read(key);
+      if (params.expected && JSON.stringify(latest) !== params.expected[key]) {
+        return { ok: false, conflict: key, value: latest };
+      }
+    }
+    if (items.uiPrefs) {
+      var prefs = read('uiPrefs') || {};
+      if (typeof prefs !== 'object' || Array.isArray(prefs)) throw new Error('Invalid preferences');
+      Object.keys(items.uiPrefs).forEach(function (name) { prefs[name] = items.uiPrefs[name]; });
+      writes.uiPrefs = prefs;
+    }
+    if (items.searchHistory && items.searchHistory.length) {
+      var query = items.searchHistory[0];
+      var old = read('searchHistory') || [];
+      if (!Array.isArray(old)) throw new Error('Invalid history');
+      writes.searchHistory = [query].concat(old.filter(function (q) { return q !== query; })).slice(0, 20);
+    }
+    Object.keys(writes).forEach(function (name) {
+      localStorage.setItem(prefix + name, JSON.stringify(writes[name]));
+    });
+    return { ok: true };
+  }
+
   function createBridge() {
     var pending = Object.create(null);
     var nextId = 1;
@@ -101,6 +140,8 @@
           resolve({ count: reps.length });
         } else if (method === 'doc.annotateMatches') {
           resolve({ count: (params && params.matches ? params.matches.length : 0) });
+        } else if (method === 'storage.setBatch') {
+          resolve(updateLocalStorage('es_', params));
         } else if (method === 'storage.get') {
           try {
             var v = localStorage.getItem('es_' + params.key);
@@ -145,5 +186,5 @@
     };
   }
 
-  return { createBridge: createBridge };
+  return { createBridge: createBridge, updateLocalStorage: updateLocalStorage };
 });

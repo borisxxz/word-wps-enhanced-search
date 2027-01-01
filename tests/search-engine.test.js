@@ -12,6 +12,48 @@ const Replacer = require('../core/src/engine/replacer.js');
 const Engine = require('../core/src/engine/search-engine.js');
 const installSyntheticWps = require('./synthetic-wps.cjs');
 
+describe('Offline pane preferences', () => {
+  function fixture() {
+    const values = new Map();
+    const localStorage = {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value)
+    };
+    const context = { localStorage };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../core/src/bridge/host-bridge.js'), 'utf8'), context);
+    const bridge = context.EnhancedSearchBridge.createBridge();
+    const save = (items, expected = {}) => bridge.call('storage.setBatch', { items, expected });
+    return { values, save };
+  }
+
+  it('merges only changed fields and keeps other windows’ searches', async () => {
+    const { values, save } = fixture();
+    values.set('es_searchHistory', '["old","repeat"]');
+    values.set('es_uiPrefs', '{"lang":"en-US","unknown":3}');
+    await save({ uiPrefs: { hlColor: 'red' }, searchHistory: ['repeat'] });
+    assert.deepEqual(JSON.parse(values.get('es_uiPrefs')), { lang: 'en-US', unknown: 3, hlColor: 'red' });
+    assert.deepEqual(JSON.parse(values.get('es_searchHistory')), ['repeat', 'old']);
+    assert.equal(values.has('es_wps_searchHistory'), false);
+  });
+
+  it('leaves both the changed list and preferences untouched on a conflict', async () => {
+    const { values, save } = fixture();
+    values.set('es_savedPatterns', '[{"query":"first"}]');
+    const result = await save({ savedPatterns: [], uiPrefs: { lang: 'zh-CN' } }, { savedPatterns: 'null' });
+    assert.equal(result.conflict, 'savedPatterns');
+    assert.equal(result.value[0].query, 'first');
+    assert.equal(values.get('es_savedPatterns'), '[{"query":"first"}]');
+    assert.equal(values.has('es_uiPrefs'), false);
+  });
+
+  it('does not replace a corrupt settings record with defaults', async () => {
+    const { values, save } = fixture();
+    values.set('es_uiPrefs', '{broken');
+    await assert.rejects(save({ uiPrefs: { mode: 'regex' } }));
+    assert.equal(values.get('es_uiPrefs'), '{broken');
+  });
+});
+
 const SAMPLE_SEGMENTS = [
   {
     id: 'body:1',

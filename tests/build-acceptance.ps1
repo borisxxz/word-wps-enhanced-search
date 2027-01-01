@@ -1,6 +1,6 @@
 # Portable, offline acceptance kit. No Office activation, installation or network access.
 [CmdletBinding()]
-param([string]$OutputPath)
+param([string]$OutputPath, [string]$SetupPath)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (!$OutputPath) { $OutputPath = Join-Path $root 'dist\EnhancedSearch-acceptance.zip' }
@@ -17,13 +17,25 @@ $files = @(
     'dist/win-com/native/x64/enhanced_search_core.dll',
     'tests/run-acceptance.ps1', 'tests/office-image.ps1', 'tests/native-arch-smoke.ps1',
     'tests/adapter-range-smoke.cs', 'tests/isolated-diagnostics.cs', 'tests/live-range-smoke.ps1', 'tests/live-office-pane.ps1',
+    'tests/live-com-smoke.ps1', 'tests/preferences-smoke.ps1',
+    'tests/installer-lifecycle.ps1', 'tests/installer-sandbox.cs', 'tests/installer-lifecycle.cs', 'tests/installer-wizard.cs',
+    'tests/registration-smoke.ps1', 'tests/wps-profile-smoke.ps1',
     'tests/live-word-pane.ps1', 'tests/pane-layout-smoke.ps1', 'tests/pane-scale-matrix.ps1',
     'tests/office-pane-smoke.cs', 'tests/word-monitor-smoke.cs', 'tests/wps-pane-smoke.cs',
     'tests/search-engine.test.js', 'tests/taskpane-smoke.cjs', 'tests/synthetic-wps.cjs',
     'tests/wps-profile-smoke.py', 'tests/live-wps-jsapi.js',
     'installers/install-wps-js.sh', 'installers/uninstall-wps-js.sh',
+    'installers/wps-files.txt', 'installers/wps-profile.py', 'installers/install-wps-js.ps1',
+    'installers/install-win.ps1', 'installers/uninstall-win.ps1',
     "$plugin/taskpane.html"
 )
+if ($SetupPath) {
+    $setup = Get-Item -LiteralPath $SetupPath
+    if ($setup.Directory.FullName -ne (Join-Path $root 'dist') -or $setup.Name -notmatch '^WordEnhancedSearch-Setup-v\d+\.\d+\.\d+\.exe$') {
+        throw 'Select the setup EXE built in dist.'
+    }
+    $files += 'dist/' + $setup.Name
+}
 # Only source types needed to run the isolated tests. Exclude local data, logs and debug builds.
 foreach ($dir in 'win-com','core','wps-js') {
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root $dir) -File -Recurse) {
@@ -38,6 +50,9 @@ foreach ($dir in 'win-com','core','wps-js') {
         $files += $bundled
     }
 }
+$expected = [IO.File]::ReadAllLines((Join-Path $root 'installers\wps-files.txt'))
+$bundledFiles = @($files | Where-Object { $_.StartsWith("$plugin/") } | ForEach-Object { $_.Substring($plugin.Length + 1) })
+if (Compare-Object -ReferenceObject $expected -DifferenceObject $bundledFiles -CaseSensitive) { throw 'WPS file list mismatch.' }
 $records = foreach ($relative in $files | Sort-Object -Unique) {
     $file = Get-Item -LiteralPath (Join-Path $root $relative)
     if (!$file.Length -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid kit input: $relative" }

@@ -436,6 +436,7 @@
   }
 
   function runLiveValidate() {
+    validateTimer = null;
     var hint = $('queryHint');
     var ta = $('txtQuery');
     if (state.mode === 'formatOnly' || !ta.value.trim()) {
@@ -726,7 +727,7 @@
         renderResults();
         setStatus(i18n.t('resultsCount', { n: out.matches.length, s: out.totalSegments }), 'ok');
         if (out.matches.length > 0) selectMatch(0);
-        persistStorage();
+        persistStorage('searchHistory');
       });
     }).catch(function (err) {
       if (version !== scanVersion) return;
@@ -855,7 +856,7 @@
       b.oncontextmenu = function (e) {
         e.preventDefault();
         state.savedPatterns.splice(idx, 1);
-        persistStorage();
+        persistStorage('savedPatterns');
         renderSavedPatterns();
       };
       el.appendChild(b);
@@ -877,34 +878,69 @@
     }
   }
 
-  function persistStorage() {
-    var items = {
-      savedPatterns: state.savedPatterns,
-      batchProfiles: state.batchProfiles,
-      searchHistory: state.searchHistory,
-      uiPrefs: {
-        lang: i18n.getLang(),
-        mode: state.mode,
-        ignoreCase: $('chkIgnoreCase').checked,
-        multiline: $('chkMultiline').checked,
-        selectionOnly: $('chkSelectionOnly').checked,
-        fullHalf: $('chkFullHalf').checked,
-        puncSpace: $('chkPuncSpace').checked,
-        scTc: $('chkScTc').checked,
-        fuzzyDist: $('selFuzzyDist').value,
-        body: $('scopeBody').checked,
-        tables: $('scopeTables').checked,
-        headers: $('scopeHeaders').checked,
-        textBoxes: $('scopeTextBoxes').checked,
-        footnotes: $('scopeFootnotes').checked,
-        dedupe: $('chkDedupe').checked,
-        withLoc: $('chkWithLoc').checked,
-        comment: $('txtCommentBody').value
-      }
+  var loadedPrefs = null;
+  var loadedLists = {};
+
+  function currentPrefs() {
+    return {
+      lang: i18n.getLang(),
+      mode: state.mode,
+      ignoreCase: $('chkIgnoreCase').checked,
+      multiline: $('chkMultiline').checked,
+      selectionOnly: $('chkSelectionOnly').checked,
+      fullHalf: $('chkFullHalf').checked,
+      puncSpace: $('chkPuncSpace').checked,
+      scTc: $('chkScTc').checked,
+      fuzzyDist: $('selFuzzyDist').value,
+      body: $('scopeBody').checked,
+      tables: $('scopeTables').checked,
+      headers: $('scopeHeaders').checked,
+      textBoxes: $('scopeTextBoxes').checked,
+      footnotes: $('scopeFootnotes').checked,
+      dedupe: $('chkDedupe').checked,
+      withLoc: $('chkWithLoc').checked,
+      comment: $('txtCommentBody').value,
+      hlColor: $('selHlColor').value,
+      annoHlColor: $('selAnnoHlColor').value
     };
-    bridge.call('storage.setBatch', { items: items }).catch(function () {
-      bridge.call('storage.set', { key: 'savedPatterns', value: state.savedPatterns });
-      bridge.call('storage.set', { key: 'batchProfiles', value: state.batchProfiles });
+  }
+
+  function persistStorage(section) {
+    if (!loadedPrefs) return;
+    var prefs = currentPrefs();
+    var updates = {};
+    Object.keys(prefs).forEach(function (key) {
+      if (prefs[key] !== loadedPrefs[key]) updates[key] = prefs[key];
+    });
+    var items = {};
+    if (Object.keys(updates).length) items.uiPrefs = updates;
+    if (section) items[section] = state[section];
+    if (!Object.keys(items).length) return;
+    // The click handler refreshes the selector before the asynchronous bridge returns.
+    var draft = section === 'batchProfiles'
+      ? { name: $('txtProfileName').value, rules: $('txtBatchRules').value } : null;
+    bridge.call('storage.setBatch', { items: items, expected: loadedLists }).then(function (result) {
+      if (result && result.conflict) {
+        var key = result.conflict;
+        var latest = result.value || [];
+        if (!Array.isArray(latest)) throw new Error('Invalid settings list');
+        loadedLists[key] = JSON.stringify(result.value);
+        state[key] = latest;
+        if (key === 'savedPatterns') renderSavedPatterns();
+        else {
+          renderBatchProfiles();
+          $('txtProfileName').value = draft.name;
+          $('txtBatchRules').value = draft.rules;
+        }
+        setStatus(i18n.getLang() === 'zh-CN' ? '其他窗口已修改列表。已刷新，请核对后重试。'
+          : 'Another window changed the list. Review the refreshed list and retry.', 'err');
+        return;
+      }
+      if (!result || !result.ok) throw new Error('Settings unavailable');
+      loadedPrefs = prefs;
+      if (section && section !== 'searchHistory') loadedLists[section] = JSON.stringify(items[section]);
+    }).catch(function () {
+      setStatus(i18n.getLang() === 'zh-CN' ? '保存失败，请检查本地存储。' : 'Could not save. Check local storage.', 'err');
     });
   }
 
@@ -915,13 +951,19 @@
       bridge.call('storage.get', { key: 'searchHistory' }),
       bridge.call('storage.get', { key: 'uiPrefs' })
     ]).then(function (res) {
+      loadedLists.savedPatterns = JSON.stringify(res[0] && res[0].value || null);
+      loadedLists.batchProfiles = JSON.stringify(res[1] && res[1].value || null);
       if (res[0] && Array.isArray(res[0].value)) state.savedPatterns = res[0].value;
       if (res[1] && Array.isArray(res[1].value) && res[1].value.length) state.batchProfiles = res[1].value;
       if (res[2] && Array.isArray(res[2].value)) state.searchHistory = res[2].value;
       var p = res[3] && res[3].value;
       if (p) {
         if (p.lang) i18n.setLang(p.lang);
-        if (p.mode) state.mode = p.mode;
+        if (['regex', 'boolean', 'fuzzy', 'formatOnly'].indexOf(p.mode) >= 0) state.mode = p.mode;
+        ['selHlColor', 'selAnnoHlColor'].forEach(function (id) {
+          var color = id === 'selHlColor' ? p.hlColor : p.annoHlColor;
+          if (Array.prototype.some.call($(id).options, function (option) { return option.value === color; })) $(id).value = color;
+        });
         if (typeof p.ignoreCase === 'boolean') $('chkIgnoreCase').checked = p.ignoreCase;
         if (typeof p.multiline === 'boolean') $('chkMultiline').checked = p.multiline;
         if (typeof p.selectionOnly === 'boolean') $('chkSelectionOnly').checked = p.selectionOnly;
@@ -941,6 +983,7 @@
       renderSavedPatterns();
       renderBatchProfiles();
       applyI18n();
+      loadedPrefs = currentPrefs();
     }).catch(function () {
       renderSavedPatterns();
       renderBatchProfiles();
@@ -951,6 +994,12 @@
   function focusSearchInput(id) {
     var input = $(id);
     if (input.disabled) return;
+    // A pending syntax hint above Replace can push it out of view after Ctrl+H.
+    // Settle that row first so no delayed scroll can override the user's next action.
+    if (id === 'txtReplace' && validateTimer !== null) {
+      clearTimeout(validateTimer);
+      runLiveValidate();
+    }
     input.focus();
     input.select();
     // An already focused field can be outside the filter scroller after a wheel gesture.
@@ -1054,6 +1103,7 @@
       btn.onclick = function () {
         state.mode = btn.getAttribute('data-mode');
         updateModeUI();
+        persistStorage();
       };
     });
 
@@ -1076,6 +1126,9 @@
     if ($('selHlColor')) $('selHlColor').onchange = function () {
       if ($('selAnnoHlColor')) $('selAnnoHlColor').value = this.value;
     };
+    document.addEventListener('change', function (event) {
+      if (event.target.matches('input[type="checkbox"], #selFuzzyDist, #selHlColor, #selAnnoHlColor, #txtCommentBody')) persistStorage();
+    });
     if ($('btnCloseHelp')) $('btnCloseHelp').onclick = closeFeatureHelp;
     if ($('helpModal')) $('helpModal').onclick = function (e) { if (e.target === $('helpModal')) closeFeatureHelp(); };
 
@@ -1123,7 +1176,7 @@
       if (!q) return;
       state.savedPatterns.unshift({ mode: state.mode, query: q, replace: $('txtReplace').value });
       if (state.savedPatterns.length > 30) state.savedPatterns.length = 30;
-      persistStorage();
+      persistStorage('savedPatterns');
       renderSavedPatterns();
       setStatus(i18n.getLang() === 'zh-CN' ? '已收藏当前表达式' : 'Pattern saved', 'ok');
     };
@@ -1156,7 +1209,7 @@
       var existing = state.batchProfiles.findIndex(function (p) { return p.name === name; });
       if (existing >= 0) state.batchProfiles[existing].rulesText = rulesText;
       else state.batchProfiles.push({ name: name, rulesText: rulesText });
-      persistStorage();
+      persistStorage('batchProfiles');
       renderBatchProfiles();
       setStatus((isZh ? '已保存方案: ' : 'Saved profile: ') + name, 'ok');
     };
@@ -1166,7 +1219,7 @@
       if (idx >= 0 && state.batchProfiles.length > 1) {
         if (typeof window.confirm === 'function' && !window.confirm(isZh ? '确认删除该清洗方案？' : 'Delete this batch profile?')) return;
         state.batchProfiles.splice(idx, 1);
-        persistStorage();
+        persistStorage('batchProfiles');
         renderBatchProfiles();
       }
     };
@@ -1279,7 +1332,7 @@
           var valid = Array.isArray(arr) ? arr.filter(function (x) { return x && x.name && typeof x.rulesText === 'string'; }) : [];
           if (valid.length) {
             state.batchProfiles = valid;
-            persistStorage();
+            persistStorage('batchProfiles');
             renderBatchProfiles();
             setStatus('Imported ' + valid.length + ' profile(s)', 'ok');
           } else {

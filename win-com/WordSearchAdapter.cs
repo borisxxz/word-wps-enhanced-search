@@ -1210,6 +1210,7 @@ namespace EnhancedSearchAddIn
                     {
                         try { acquired = mtx.WaitOne(3000); }
                         catch (AbandonedMutexException) { acquired = true; }
+                        if (!acquired) throw new TimeoutException("Settings are busy in another window.");
                         return fn();
                     }
                     finally
@@ -1222,16 +1223,28 @@ namespace EnhancedSearchAddIn
 
         private Dictionary<string, object> LoadAllStorageUnlocked()
         {
-            try
+            string path = StorageFilePath;
+            if (!File.Exists(path)) return new Dictionary<string, object>();
+            // Never turn a locked or unreadable profile into an empty document on the next save.
+            var data = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(path, Encoding.UTF8));
+            if (data == null) throw new InvalidDataException("Invalid preference file.");
+            return data;
+        }
+
+        internal Dictionary<string, object> ReadPaneStorage()
+        {
+            return WithStorageLock(LoadAllStorageUnlocked);
+        }
+
+        internal void UpdatePaneStorage(Action<Dictionary<string, object>> update)
+        {
+            WithStorageLock(() =>
             {
-                if (!File.Exists(StorageFilePath)) return new Dictionary<string, object>();
-                string txt = File.ReadAllText(StorageFilePath, Encoding.UTF8);
-                return _json.Deserialize<Dictionary<string, object>>(txt) ?? new Dictionary<string, object>();
-            }
-            catch
-            {
-                return new Dictionary<string, object>();
-            }
+                var current = LoadAllStorageUnlocked();
+                update(current);
+                SaveAllStorageUnlocked(current);
+                return true;
+            });
         }
 
         private void SaveAllStorageUnlocked(Dictionary<string, object> all)
@@ -1244,8 +1257,7 @@ namespace EnhancedSearchAddIn
                 File.WriteAllText(tmp, _json.Serialize(all), Encoding.UTF8);
                 if (File.Exists(target))
                 {
-                    try { File.Replace(tmp, target, bak, true); }
-                    catch { File.Copy(tmp, target, true); try { File.Delete(tmp); } catch { } }
+                    File.Replace(tmp, target, bak, true);
                 }
                 else File.Move(tmp, target);
             }

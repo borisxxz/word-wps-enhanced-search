@@ -89,6 +89,16 @@ def run_trial(system):
 
         run("install")
         verify_installed()
+        bad = b"<jsplugins><jsplugin name='Broken'></jsplugins>"
+        before = xml.read_bytes()
+        payload = fingerprint(target)
+        for invalid in (bad, b"<other/>", b"", b"<!DOCTYPE jsplugins><jsplugins/>"):
+            xml.write_bytes(invalid)
+            for action in ("install", "uninstall"):
+                run(action, False)
+                check(xml.read_bytes() == invalid and fingerprint(target) == payload, "Invalid XML was overwritten")
+        xml.write_bytes(before)
+        print("PASS", system, "corrupt, empty, unexpected root and DTD XML left untouched")
         other = profile / "Other_1.0"
         other.mkdir()
         marker = other / "unchanged"
@@ -109,6 +119,35 @@ def run_trial(system):
               "Other plugin changed")
         print("PASS", system, "(simulated path)" if simulated else "(native path)",
               "install, repair, repeat, uninstall and unrelated plugin")
+
+        # Neither an unregistered directory nor a symlink is evidence of file ownership.
+        target.mkdir()
+        (target / "app.txt").write_bytes(b"keep")
+        (target / "main.js").write_bytes(b"foreign")
+        original = xml.read_bytes()
+        run("install", False)
+        run("uninstall")
+        check((target / "main.js").read_bytes() == b"foreign" and xml.read_bytes() == original, "Foreign file changed")
+        (target / "main.js").unlink()
+        (target / "core").symlink_to(other, target_is_directory=True)
+        run("install", False)
+        check(xml.read_bytes() == original and list(other.iterdir()) == [marker], "Linked folder changed")
+        (target / "core").unlink()
+        xml.write_text("""<?xml version='1.0' encoding='utf-8'?>
+<jsplugins><!--keep--><jsplugin version='1.0.0' type='wps' name='EnhancedSearch' enable='disable'></jsplugin>
+<jsplugin name="EnhancedSearch" version="1.0.0" type="wps"/>
+<jsplugin name='EnhancedSearch' version='1.0.0' type='et'/><custom data='keep'/></jsplugins>""", encoding="utf-8")
+        run("install")
+        selected = [e for e in entries() if e.get("type") == "wps"]
+        check(len(selected) == 1 and selected[0].get("enable") == "disable", "Duplicate or re-enabled registration")
+        (target / "main.js").write_bytes(b"local edit")
+        run("uninstall")
+        check((target / "main.js").read_bytes() == b"local edit" and (target / "app.txt").read_bytes() == b"keep",
+              "Mixed folder contents lost")
+        check(len(entries()) == 1 and entries()[0].get("type") == "et" and b"<!--keep-->" in xml.read_bytes()
+              and ET.parse(str(xml)).getroot().find("custom").get("data") == "keep", "Unrelated XML changed")
+        check(not list(profile.rglob(".enhanced-search-*")), "Temporary files remain")
+        print("PASS", system, "collision, symlink, duplicate, disabled state, shared XML and edited payload")
 
 
 if __name__ == "__main__":

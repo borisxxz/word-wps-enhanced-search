@@ -108,7 +108,7 @@ namespace EnhancedSearchAddIn
 
         private readonly List<Dictionary<string, object>> _matches = new List<Dictionary<string, object>>();
         private string _resultOptions;
-        private readonly List<Dictionary<string, object>> _savedPatterns = new List<Dictionary<string, object>>();
+        private List<Dictionary<string, object>> _savedPatterns = new List<Dictionary<string, object>>();
         private List<Dictionary<string, object>> _batchProfiles = new List<Dictionary<string, object>>();
         private readonly List<string> _searchHistory = new List<string>();
         private readonly List<Dictionary<string, object>> _templateDefs = new List<Dictionary<string, object>>();
@@ -380,7 +380,12 @@ namespace EnhancedSearchAddIn
             _valTimer = new System.Windows.Forms.Timer { Interval = 150 };
             _valTimer.Tick += (s, e) => { _valTimer.Stop(); ValidateQueryLive(); };
             _focusTimer.Tick += RetrySearchFocus;
-            VisibleChanged += (s, e) => { if (!Visible) CancelSearchFocus(); };
+            VisibleChanged += (s, e) =>
+            {
+                if (Visible) return;
+                CancelSearchFocus();
+                if (_loadedPrefs != null) PersistData();
+            };
             HandleDestroyed += (s, e) => CancelSearchFocus();
 
             Font = _fontBase;
@@ -419,6 +424,8 @@ namespace EnhancedSearchAddIn
         {
             if (disposing)
             {
+                if (_loadedPrefs != null) PersistData();
+                _loadedPrefs = null;
                 _focusTimer.Dispose();
                 try { _valTimer.Stop(); _valTimer.Dispose(); } catch { }
                 try { _toolTip.Dispose(); } catch { }
@@ -3230,7 +3237,7 @@ namespace EnhancedSearchAddIn
                 UpdateMatchCountLabel(totalSegs, rustSw.ElapsedMilliseconds);
                 SetStatus(_lblCount.Text);
                 if (_lvResults.Items.Count > 0) SelectMatchRow(0);
-                PersistData();
+                PersistData("searchHistory");
             }
             catch (Exception ex)
             {
@@ -3705,14 +3712,15 @@ namespace EnhancedSearchAddIn
         private void SaveCurrentPattern()
         {
             if (string.IsNullOrWhiteSpace(_txtQuery.Text)) return;
-            _savedPatterns.Insert(0, new Dictionary<string, object>
+            var updated = new List<Dictionary<string, object>>(_savedPatterns);
+            updated.Insert(0, new Dictionary<string, object>
             {
                 { "mode", _cboMode.SelectedIndex },
                 { "query", _txtQuery.Text },
                 { "replace", _txtReplace.Text }
             });
-            if (_savedPatterns.Count > 30) _savedPatterns.RemoveRange(30, _savedPatterns.Count - 30);
-            PersistData();
+            if (updated.Count > 30) updated.RemoveRange(30, updated.Count - 30);
+            if (!PersistData("savedPatterns", updated)) return;
             RefreshSavedCombo();
             SetStatus(_isZh ? "已收藏当前表达式" : "Pattern saved");
         }
@@ -3721,8 +3729,9 @@ namespace EnhancedSearchAddIn
         {
             int idx = _cboSaved.SelectedIndex - 1;
             if (idx < 0 || idx >= _savedPatterns.Count) return;
-            _savedPatterns.RemoveAt(idx);
-            PersistData();
+            var updated = new List<Dictionary<string, object>>(_savedPatterns);
+            updated.RemoveAt(idx);
+            if (!PersistData("savedPatterns", updated)) return;
             RefreshSavedCombo();
             SetStatus(_isZh ? "已删除该收藏表达式" : "Saved pattern removed");
         }
@@ -3800,9 +3809,14 @@ namespace EnhancedSearchAddIn
                 ? ((_isZh ? "方案 " : "Profile ") + (_batchProfiles.Count + 1))
                 : _txtProfileName.Text.Trim();
             int idx = _batchProfiles.FindIndex(p => Convert.ToString(p["name"]) == name || DisplayBatchProfileName(p) == name);
-            if (idx >= 0) _batchProfiles[idx]["rulesText"] = _txtBatchRules.Text;
-            else _batchProfiles.Add(new Dictionary<string, object> { { "name", name }, { "rulesText", _txtBatchRules.Text } });
-            PersistData();
+            var updated = new List<Dictionary<string, object>>(_batchProfiles);
+            if (idx >= 0)
+            {
+                updated[idx] = new Dictionary<string, object>(updated[idx]);
+                updated[idx]["rulesText"] = _txtBatchRules.Text;
+            }
+            else updated.Add(new Dictionary<string, object> { { "name", name }, { "rulesText", _txtBatchRules.Text } });
+            if (!PersistData("batchProfiles", updated)) return;
             RefreshBatchProfileCombo();
             SetStatus((_isZh ? "已保存清洗方案: " : "Saved profile: ") + name);
         }
@@ -3812,8 +3826,9 @@ namespace EnhancedSearchAddIn
             int i = _cboProfiles.SelectedIndex;
             if (i >= 0 && _batchProfiles.Count > 1)
             {
-                _batchProfiles.RemoveAt(i);
-                PersistData();
+                var updated = new List<Dictionary<string, object>>(_batchProfiles);
+                updated.RemoveAt(i);
+                if (!PersistData("batchProfiles", updated)) return;
                 RefreshBatchProfileCombo();
                 SetStatus(_isZh ? "已删除清洗方案" : "Profile deleted");
             }
@@ -3849,7 +3864,12 @@ namespace EnhancedSearchAddIn
                                     valid.Add(d);
                             }
                         }
-                        if (valid.Count > 0) { _batchProfiles = valid; PersistData(); RefreshBatchProfileCombo(); SetStatus(_isZh ? "导入成功" : "Imported profiles"); }
+                        if (valid.Count > 0)
+                        {
+                            if (!PersistData("batchProfiles", valid)) return;
+                            RefreshBatchProfileCombo();
+                            SetStatus(_isZh ? "导入成功" : "Imported profiles");
+                        }
                         else { SetStatus(_isZh ? "JSON 中无有效方案（需含 name 与 rulesText 字段）" : "No valid profiles in JSON", true); }
                     }
                     catch (Exception ex) { SetStatus(ex.Message, true); }
@@ -3857,42 +3877,118 @@ namespace EnhancedSearchAddIn
             }
         }
 
-        private void PersistData()
+        // Capture the values after binding. Opening or closing an unchanged pane is read-only.
+        private Dictionary<string, object> _loadedPrefs;
+        private readonly Dictionary<string, string> _loadedLists = new Dictionary<string, string>();
+        private bool _loadingPreferences;
+
+        private Dictionary<string, object> CapturePreferences()
         {
-            if (_adapter == null) return;
+            return new Dictionary<string, object>
+            {
+                { "isZh", _isZh },
+                { "mode", _cboMode.SelectedIndex },
+                { "ignoreCase", _chkIgnoreCase.Checked },
+                { "multiline", _chkMultiline.Checked },
+                { "selectionOnly", _chkSelectionOnly.Checked },
+                { "fullHalf", _chkFullHalf.Checked },
+                { "puncSpace", _chkPuncSpace.Checked },
+                { "scTc", _chkScTc.Checked },
+                { "fuzzyDist", _cboFuzzyDist.SelectedIndex },
+                { "body", _chkScopeBody.Checked },
+                { "tables", _chkScopeTables.Checked },
+                { "headers", _chkScopeHeaders.Checked },
+                { "textBoxes", _chkScopeTextBoxes.Checked },
+                { "footnotes", _chkScopeFootnotes.Checked },
+                { "dedupe", _chkDedupe.Checked },
+                { "withLoc", _chkWithLoc.Checked },
+                { "comment", _txtComment.Text },
+                { "hlColorIdx", _cboHlColor != null ? _cboHlColor.SelectedIndex : 0 }
+            };
+        }
+
+        private static object StoredValue(Dictionary<string, object> data, string key)
+        {
+            object value;
+            return data.TryGetValue(key, out value) ? value : null;
+        }
+
+        private bool PersistData(string section = null, List<Dictionary<string, object>> updated = null)
+        {
+            if (_adapter == null || _loadingPreferences) return false;
+            if (_loadedPrefs == null)
+            {
+                SetStatus(_isZh ? "设置读取失败，本次更改未保存" : "Settings unavailable. Changes were not saved.", true);
+                return false;
+            }
+            Dictionary<string, object> newer = null;
             try
             {
-                var items = new Dictionary<string, object>
+                var current = CapturePreferences();
+                var changes = new Dictionary<string, object>();
+                foreach (var item in current)
+                    if (!object.Equals(item.Value, StoredValue(_loadedPrefs, item.Key))) changes[item.Key] = item.Value;
+                if (changes.Count == 0 && section == null) return true;
+
+                // Keep changes made by other panes. A search must not re-save stale favorites
+                // or profiles, and a color change must not reset another window's language.
+                string savedList = null;
+                _adapter.UpdatePaneStorage(data =>
                 {
-                    { "savedPatterns", _savedPatterns },
-                    { "batchProfiles", _batchProfiles },
-                    { "searchHistory", _searchHistory },
-                    { "uiPrefs", new Dictionary<string, object>
-                        {
-                            { "isZh", _isZh },
-                            { "mode", _cboMode.SelectedIndex },
-                            { "ignoreCase", _chkIgnoreCase.Checked },
-                            { "multiline", _chkMultiline.Checked },
-                            { "selectionOnly", _chkSelectionOnly.Checked },
-                            { "fullHalf", _chkFullHalf.Checked },
-                            { "puncSpace", _chkPuncSpace.Checked },
-                            { "scTc", _chkScTc.Checked },
-                            { "fuzzyDist", _cboFuzzyDist.SelectedIndex },
-                            { "body", _chkScopeBody.Checked },
-                            { "tables", _chkScopeTables.Checked },
-                            { "headers", _chkScopeHeaders.Checked },
-                            { "textBoxes", _chkScopeTextBoxes.Checked },
-                            { "footnotes", _chkScopeFootnotes.Checked },
-                            { "dedupe", _chkDedupe.Checked },
-                            { "withLoc", _chkWithLoc.Checked },
-                            { "comment", _txtComment.Text },
-                            { "hlColorIdx", _cboHlColor != null ? _cboHlColor.SelectedIndex : 0 }
-                        }
+                    if (section == "searchHistory" && _searchHistory.Count > 0)
+                    {
+                        var history = new List<string> { _searchHistory[0] };
+                        var old = StoredValue(data, section) as IEnumerable;
+                        if (old != null)
+                            foreach (object entry in old)
+                            {
+                                string text = entry as string;
+                                if (!string.IsNullOrEmpty(text) && !history.Contains(text)) history.Add(text);
+                                if (history.Count == 20) break;
+                            }
+                        data[section] = history;
                     }
-                };
-                _adapter.HandleRpc("storage.setBatch", new Dictionary<string, object> { { "items", items } });
+                    else if (updated != null)
+                    {
+                        if (_json.Serialize(StoredValue(data, section)) != _loadedLists[section])
+                        {
+                            newer = data;
+                            throw new InvalidOperationException("Stale list");
+                        }
+                        data[section] = updated;
+                        savedList = _json.Serialize(updated);
+                    }
+                    if (changes.Count != 0)
+                    {
+                        var prefs = StoredValue(data, "uiPrefs") as Dictionary<string, object> ?? new Dictionary<string, object>();
+                        foreach (var item in changes) prefs[item.Key] = item.Value;
+                        data["uiPrefs"] = prefs;
+                    }
+                });
+                if (savedList != null)
+                {
+                    _loadedLists[section] = savedList;
+                    if (section == "savedPatterns") _savedPatterns = updated;
+                    else _batchProfiles = updated;
+                }
+                _loadedPrefs = current;
+                return true;
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // Keep the original file intact. Do not include search terms in diagnostics.
+                DiagLog.Warn("Preferences", "Save failed: " + ex.GetType().Name);
+                if (newer != null)
+                {
+                    LoadList(section, StoredValue(newer, section));
+                    if (section == "savedPatterns") RefreshSavedCombo();
+                    else RefreshBatchProfileCombo(true);
+                    SetStatus(_isZh ? "其他窗口已修改列表。已刷新，请核对后重试。"
+                        : "Another window changed the list. Review the refreshed list and retry.", true);
+                }
+                else SetStatus(_isZh ? "保存失败，已保留原设置文件。" : "Could not save. The settings file is unchanged.", true);
+                return false;
+            }
         }
 
         private static bool GetPrefBool(Dictionary<string, object> d, string k, bool def)
@@ -3907,25 +4003,37 @@ namespace EnhancedSearchAddIn
             try { return Convert.ToInt32(d[k]); } catch { return def; }
         }
 
+        private void LoadList(string key, object value)
+        {
+            _loadedLists[key] = _json.Serialize(value);
+            bool favorites = key == "savedPatterns";
+            var loaded = new List<Dictionary<string, object>>();
+            var entries = value as IEnumerable;
+            if (entries != null)
+            {
+                foreach (var entry in entries)
+                {
+                    var item = entry as Dictionary<string, object>;
+                    if (item == null) continue;
+                    if (favorites ? item.ContainsKey("query") : item.ContainsKey("name") && item.ContainsKey("rulesText"))
+                        loaded.Add(item);
+                }
+            }
+            if (favorites) _savedPatterns = loaded;
+            else if (loaded.Count > 0) _batchProfiles = loaded;
+        }
+
         private void LoadPersistedData()
         {
             if (_adapter == null) return;
+            _loadedPrefs = null;
+            _loadingPreferences = true;
             try
             {
-                var sp = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "savedPatterns" } }) as Dictionary<string, object>)["value"] as IEnumerable;
-                if (sp != null)
-                {
-                    _savedPatterns.Clear();
-                    foreach (var o in sp) if (o is Dictionary<string, object>) _savedPatterns.Add((Dictionary<string, object>)o);
-                }
-                var bp = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "batchProfiles" } }) as Dictionary<string, object>)["value"] as IEnumerable;
-                if (bp != null)
-                {
-                    var loaded = new List<Dictionary<string, object>>();
-                    foreach (var o in bp) if (o is Dictionary<string, object>) loaded.Add((Dictionary<string, object>)o);
-                    if (loaded.Count > 0) _batchProfiles = loaded;
-                }
-                var hist = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "searchHistory" } }) as Dictionary<string, object>)["value"] as IEnumerable;
+                var data = _adapter.ReadPaneStorage();
+                foreach (string key in new[] { "savedPatterns", "batchProfiles" })
+                    LoadList(key, StoredValue(data, key));
+                var hist = StoredValue(data, "searchHistory") as IEnumerable;
                 if (hist != null)
                 {
                     _searchHistory.Clear();
@@ -3935,7 +4043,7 @@ namespace EnhancedSearchAddIn
                         if (!string.IsNullOrEmpty(s)) _searchHistory.Add(s);
                     }
                 }
-                var pr = (_adapter.HandleRpc("storage.get", new Dictionary<string, object> { { "key", "uiPrefs" } }) as Dictionary<string, object>)["value"] as Dictionary<string, object>;
+                var pr = StoredValue(data, "uiPrefs") as Dictionary<string, object>;
                 if (pr != null)
                 {
                     _isZh = GetPrefBool(pr, "isZh", true);
@@ -3962,8 +4070,14 @@ namespace EnhancedSearchAddIn
                     if (_cboAnnoHlColor != null && hlIdx >= 0 && hlIdx < _cboAnnoHlColor.Items.Count) _cboAnnoHlColor.SelectedIndex = hlIdx;
                 }
                 ApplyLanguage(false);
+                _loadedPrefs = CapturePreferences();
             }
-            catch { }
+            catch (Exception ex)
+            {
+                DiagLog.Warn("Preferences", "Load failed: " + ex.GetType().Name);
+                SetStatus(_isZh ? "无法读取设置，已保留原文件。" : "Cannot read settings. The file is unchanged.", true);
+            }
+            finally { _loadingPreferences = false; }
         }
 
         private void ToggleSearchGroup(Panel group)

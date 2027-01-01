@@ -1,0 +1,96 @@
+#Requires -PSEdition Desktop
+# Keep process-scoped HKCU redirection in a fresh Windows PowerShell child.
+param([switch]$Worker)
+$ErrorActionPreference = 'Stop'
+if (!$Worker) {
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -Worker
+    if ($LASTEXITCODE) { throw 'Script registration test failed.' }
+    return
+}
+$source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-sandbox.cs'))
+Add-Type -TypeDefinition ($source + @'
+public static class RegistrationWorker {
+    public static void Run(Action test) { InstallerSandbox.Run(test); }
+}
+'@)
+$testRoot = Split-Path -Parent $PSScriptRoot
+$install = Join-Path $testRoot 'installers\install-win.ps1'
+$remove = Join-Path $testRoot 'installers\uninstall-win.ps1'
+$temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+$name = 'es_reg_test_' + [guid]::NewGuid().ToString('N')
+$dir = (New-Item -ItemType Directory -Path (Join-Path $temp $name)).FullName
+$roam, $local = $env:APPDATA, $env:LOCALAPPDATA
+try {
+    $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $dir 'roaming')).FullName
+    $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $dir 'local')).FullName
+    $data = (New-Item -ItemType Directory -Path (Join-Path $env:APPDATA 'WordEnhancedSearch')).FullName
+    $logs = [IO.Directory]::CreateDirectory((Join-Path $env:LOCALAPPDATA 'WordEnhancedSearch\logs')).FullName
+    $purge = @((Join-Path $data 'storage.json'), (Join-Path $data 'storage.json.bak'),
+        (Join-Path $data 'storage.json.0123456789abcdef0123456789abcdef.tmp'),
+        (Join-Path $logs 'addin.log'), (Join-Path $logs 'addin.log.2'))
+    $keep = @((Join-Path $data 'other.txt'), (Join-Path $logs 'other.log'), (Join-Path $logs 'addin.log.3'))
+    foreach ($path in ($purge + $keep)) { [IO.File]::WriteAllText($path,'sample') }
+
+    [RegistrationWorker]::Run([Action]{
+        $user = [Microsoft.Win32.Registry]::CurrentUser
+        $token = $user.GetValue('EsInstallerTestOwner')
+        if ($token -notmatch '^[0-9a-f]{32}$') { throw 'Unexpected registry context.' }
+        foreach ($view in 'Registry64','Registry32') {
+            $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser',$view)
+            try { if ($hive.GetValue('EsInstallerTestOwner') -ne $token) { throw 'Unmapped registry view.' } }
+            finally { $hive.Dispose() }
+        }
+        $prog = 'EnhancedSearchAddIn.Connect'
+        $word = 'Software\Microsoft\Office\Word\Addins\' + $prog
+        $lists = @('Software\Kingsoft\Office\WPS\AddinsWL','Software\Kingsoft\Office\6.0\wps\AddinsWL')
+        $disabled = 'Software\Microsoft\Office\16.0\Word\Resiliency\DisabledItems'
+        foreach ($path in ($lists + $disabled)) {
+            $key = $user.CreateSubKey($path)
+            try { $key.SetValue('Other.Connect', 'must keep even text containing ' + $prog) }
+            finally { $key.Dispose() }
+        }
+        & $install
+        $key = $user.OpenSubKey($word,$true)
+        try {
+            if ($key.GetValue('LoadBehavior') -ne 3) { throw 'Startup not registered.' }
+            $key.SetValue('LoadBehavior',2)
+        } finally { $key.Dispose() }
+        & $install
+        $key = $user.OpenSubKey($word)
+        try { if ($key.GetValue('LoadBehavior') -ne 2) { throw 'Disabled state changed.' } }
+        finally { $key.Dispose() }
+        foreach ($list in $lists) {
+            $key = $user.OpenSubKey($list)
+            try { if ($null -eq $key.GetValue($prog)) { throw 'Missing WPS entry.' } }
+            finally { $key.Dispose() }
+        }
+        & $remove
+        foreach ($path in ($purge + $keep)) { if (![IO.File]::Exists($path)) { throw 'Normal uninstall removed data.' } }
+        if ($env:APPDATA -ne (Join-Path $dir 'roaming') -or $env:LOCALAPPDATA -ne (Join-Path $dir 'local')) {
+            throw 'Unexpected data roots.'
+        }
+        & $remove -PurgeData
+        foreach ($path in $purge) { if ([IO.File]::Exists($path)) { throw 'Named data file remains.' } }
+        foreach ($path in $keep) { if ([IO.File]::ReadAllText($path) -cne 'sample') { throw 'Unrelated file changed.' } }
+        if ($user.OpenSubKey($word) -or $user.OpenSubKey('Software\Classes\' + $prog)) { throw 'Registration remains.' }
+        foreach ($path in ($lists + $disabled)) {
+            $key = $user.OpenSubKey($path)
+            try {
+                if ($null -ne $key.GetValue($prog) -or $key.GetValue('Other.Connect') -cne ('must keep even text containing ' + $prog)) {
+                    throw 'Shared list changed.'
+                }
+            } finally { $key.Dispose() }
+        }
+        Write-Host 'PASS script registration, opt-out, shared lists, normal uninstall and explicit purge'
+    })
+} finally {
+    $env:APPDATA = $roam
+    $env:LOCALAPPDATA = $local
+    $item = Get-Item -LiteralPath $dir -Force
+    if ($item.FullName -ne (Join-Path $temp $name) -or $item.Name -notmatch '^es_reg_test_[0-9a-f]{32}$' -or
+        $item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected test directory.' }
+    if (Get-ChildItem -LiteralPath $dir -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
+        throw 'Unexpected link inside registration test folder.'
+    }
+    Remove-Item -LiteralPath $item.FullName -Recurse -Force
+}

@@ -28,13 +28,105 @@ async function checkSearchViewport(page, lang, width, height) {
       el.scrollTop = key === 'f' ? el.scrollHeight : 0;
     }, key);
     await page.keyboard.press('Control+' + key);
-    assert.equal(await page.locator('#' + id).evaluate(el => {
+    const bounds = await page.locator('#' + id).evaluate(el => {
       const box = el.getBoundingClientRect();
-      const view = el.closest('.search-controls-scroll').getBoundingClientRect();
+      const scroller = el.closest('.search-controls-scroll');
+      const view = scroller.getBoundingClientRect();
       const label = el.labels[0].getBoundingClientRect();
-      return document.activeElement === el && label.top >= view.top && box.bottom <= view.bottom;
-    }), true, `${size} Ctrl+${key} should reveal the whole field`);
+      return { focus: document.activeElement.id, label: label.top, top: view.top, field: box.bottom,
+        bottom: view.bottom, scrollTop: scroller.scrollTop };
+    });
+    assert.ok(bounds.focus === id && bounds.label >= bounds.top && bounds.field <= bounds.bottom,
+      `${size} Ctrl+${key} should reveal the whole field ${JSON.stringify(bounds)}`);
   }
+  // Deliver Ctrl+H in the same task as the edit, before the delayed validator can run.
+  await page.evaluate(() => {
+    const query = document.getElementById('txtQuery');
+    query.focus();
+    query.value = '[';
+    query.dispatchEvent(new Event('input', { bubbles: true }));
+    query.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  await page.waitForSelector('#queryHint.err');
+  assert.ok(await page.locator('#txtReplace').evaluate(el => {
+    const view = el.closest('.search-controls-scroll').getBoundingClientRect();
+    return document.activeElement === el && el.labels[0].getBoundingClientRect().top >= view.top &&
+      el.getBoundingClientRect().bottom <= view.bottom;
+  }), size + ' validation hint pushed Replace out of view');
+  await page.fill('#txtQuery', '');
+  await page.waitForSelector('#queryHint', { state: 'hidden' });
+}
+
+async function testWpsPreferences(browser) {
+  const context = await browser.newContext({ viewport: { width: 460, height: 720 }, offline: true });
+  const errors = [];
+  context.on('page', page => page.on('pageerror', e => errors.push(e.message)));
+  try {
+    await context.addInitScript(installSyntheticWps);
+    if (!packagedWps) await context.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
+    const a = await context.newPage(), b = await context.newPage();
+    await a.goto(wpsUrl);
+    const get = key => a.evaluate(key => JSON.parse(localStorage.getItem('es_wps_' + key)), key);
+    const seed = {
+      uiPrefs: { lang: 'en-US', mode: 'fuzzy', fuzzyDist: '1', tables: false, hlColor: 'pink', annoHlColor: 'red', extra: 'keep' },
+      savedPatterns: [{ mode: 'regex', query: 'before', replace: '' }],
+      batchProfiles: [{ name: 'Fixture', rulesText: 'a => b' }],
+      searchHistory: ['prior']
+    };
+    await a.evaluate(data => {
+      for (const [key, value] of Object.entries(data)) localStorage.setItem('es_wps_' + key, JSON.stringify(value));
+    }, seed);
+    await a.reload();
+    await b.goto(wpsUrl);
+    for (const page of [a, b]) {
+      assert.equal(await page.getAttribute('html', 'lang'), 'en-US');
+      assert.equal(await page.getAttribute('#modePills .active', 'data-mode'), 'fuzzy');
+      assert.equal(await page.inputValue('#selFuzzyDist'), '1');
+      assert.equal(await page.inputValue('#selHlColor'), 'pink');
+      assert.equal(await page.inputValue('#selAnnoHlColor'), 'red');
+      assert.equal(await page.isChecked('#scopeTables'), false);
+    }
+    for (const [key, value] of Object.entries(seed)) assert.deepEqual(await get(key), value);
+    await a.fill('#txtQuery', 'first');
+    await a.click('#btnSavePreset');
+    await a.click('#btnLangToggle');
+    await b.selectOption('#selHlColor', 'turquoise');
+    assert.equal((await get('savedPatterns'))[0].query, 'first');
+    const prefs = await get('uiPrefs');
+    assert.equal(prefs.lang, 'zh-CN');
+    assert.equal(prefs.extra, 'keep');
+    assert.equal(prefs.hlColor, 'turquoise');
+    assert.equal(prefs.annoHlColor, 'turquoise');
+    await b.fill('#txtQuery', 'second');
+    await b.click('#btnSavePreset');
+    assert.match(await b.textContent('#statusText'), /Another window/);
+    assert.equal(await b.locator('#savedList .chip').first().textContent(), 'first');
+    await b.click('#btnSavePreset');
+    assert.deepEqual((await get('savedPatterns')).map(p => p.query), ['second', 'first', 'before']);
+    for (const page of [a, b]) await page.click('#tab-batch');
+    await a.fill('#txtProfileName', 'one');
+    await a.fill('#txtBatchRules', 'a => 1');
+    await a.click('#btnSaveProfile');
+    await b.fill('#txtProfileName', 'two');
+    await b.fill('#txtBatchRules', 'b => 2');
+    await b.click('#btnSaveProfile');
+    assert.match(await b.textContent('#statusText'), /Another window/);
+    assert.equal(await b.inputValue('#txtProfileName'), 'two');
+    assert.equal(await b.inputValue('#txtBatchRules'), 'b => 2');
+    await b.click('#btnSaveProfile');
+    await b.reload();
+    assert.deepEqual((await get('batchProfiles')).map(p => p.name), ['Fixture', 'one', 'two']);
+    assert.deepEqual(await get('searchHistory'), ['prior']);
+    assert.equal(await b.locator('#savedList .chip').count(), 3);
+    assert.equal(await b.inputValue('#selHlColor'), 'turquoise');
+    assert.equal(await b.getAttribute('html', 'lang'), 'zh-CN');
+    await b.evaluate(() => localStorage.setItem('es_wps_uiPrefs', '{invalid'));
+    await b.click('#btnLangToggle');
+    assert.match(await b.textContent('#statusText'), /Could not save/);
+    assert.equal(await a.evaluate(() => localStorage.getItem('es_wps_uiPrefs')), '{invalid');
+    assert.deepEqual(errors, []);
+    console.log('PASS WPS JS startup, two shared panes, conflict recovery, reopen and invalid preferences', packagedWps ? 'packaged' : 'source');
+  } finally { await context.close(); }
 }
 
 async function testWpsSwitch(browser, colorScheme) {
@@ -251,6 +343,7 @@ async function testWpsSwitch(browser, colorScheme) {
       console.log('PASS', width, height, colorScheme, 'DPR', deviceScaleFactor);
       await page.close();
     }
+    await testWpsPreferences(browser);
     for (const theme of ['light', 'dark']) await testWpsSwitch(browser, theme);
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e); process.exitCode=1;});

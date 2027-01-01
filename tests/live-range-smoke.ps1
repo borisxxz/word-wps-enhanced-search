@@ -20,36 +20,7 @@ if (!$BinDir) { $BinDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\win
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Path (Join-Path $BinDir 'EnhancedSearchAddIn.dll')
 if (!('IsolatedDiagnostics' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'isolated-diagnostics.cs') }
-if (!('RangeSmokeWindow' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-public static class RangeSmokeWindow {
-    [DllImport("kernel32.dll", SetLastError=true)]
-    static extern IntPtr OpenProcess(int access, bool inherit, int pid);
-    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
-    static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder path, ref int length);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-    public static string ImagePath(int pid) {
-        var process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-        if (process == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
-        try {
-            int length = 32768;
-            var path = new System.Text.StringBuilder(length);
-            if (!QueryFullProcessImageName(process, 0, path, ref length)) throw new System.ComponentModel.Win32Exception();
-            return path.ToString();
-        } finally { CloseHandle(process); }
-    }
-    [DllImport("user32.dll")]
-    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
-    public static int ProcessId(int hwnd) {
-        int pid;
-        GetWindowThreadProcessId(new IntPtr(hwnd), out pid);
-        return pid;
-    }
-}
-'@
-}
+Initialize-OfficeSmokeWindow
 
 function Assert-RangeCheck($condition, $message) {
     if (!$condition) { throw "[$HostApp] $message" }

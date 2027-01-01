@@ -1,0 +1,17 @@
+core/src/bridge/host-bridge.js
+core/src/engine/boolean.js
+core/src/engine/format-filter.js
+core/src/engine/fuzzy.js
+core/src/engine/macros.js
+core/src/engine/replacer.js
+core/src/engine/sc-tc.js
+core/src/engine/search-engine.js
+core/src/i18n/messages.js
+core/ui/app.js
+core/ui/index.html
+core/ui/styles.css
+index.html
+main.js
+ribbon.xml
+taskpane.html
+wps-search-adapter.js

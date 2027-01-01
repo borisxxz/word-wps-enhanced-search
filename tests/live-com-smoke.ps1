@@ -1,19 +1,42 @@
-﻿param(
-    [ValidateSet("Word", "WPS")]
-    [string]$HostApp = "Word"
+﻿#Requires -PSEdition Desktop
+param(
+    [ValidateSet("Word", "WPS")][string]$HostApp = "Word",
+    [switch]$AdapterOnly
 )
-
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'office-image.ps1')
 $pluginRoot = Split-Path -Parent $PSScriptRoot
-$dllPath = Join-Path $pluginRoot "dist\win-com\EnhancedSearchAddIn.dll"
-
+$bin = Join-Path $pluginRoot 'dist\win-com'
+$arch = if ([Environment]::Is64BitProcess) { 'x64' } else { 'x86' }
+$dllPath = Join-Path $bin 'EnhancedSearchAddIn.dll'
+if (!$AdapterOnly) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\CLSID\{A1E45D10-6C2B-4B9E-9A11-5E80D2010001}\InprocServer32')
+    if (!$key) { throw 'No matching per-user installation. No Office host started.' }
+    try { $location = [Uri]$key.GetValue('CodeBase') } finally { $key.Dispose() }
+    if (!$location -or !$location.IsFile -or $location.IsUnc) { throw 'Expected a local installation path.' }
+    $installed = Split-Path -Parent $location.LocalPath
+    if ((Split-Path -Leaf $location.LocalPath) -ne 'EnhancedSearchAddIn.dll') { throw 'Unexpected COM library.' }
+    foreach ($relative in 'EnhancedSearchAddIn.dll',"native\$arch\enhanced_search_core.dll") {
+        if ((Get-FileHash -LiteralPath (Join-Path $installed $relative)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $bin $relative)).Hash) {
+            throw "Installed file differs from the acceptance kit: $relative"
+        }
+    }
+    $dllPath = $location.LocalPath
+    $info = Get-OfficeHostImage -HostApp $HostApp
+    if ($info.Architecture -ne $arch) { throw "Use $($info.Architecture) Windows PowerShell to match $HostApp." }
+    Write-Host "PASS registered DLL and $arch native core match this build"
+}
+Initialize-OfficeSmokeWindow
 Add-Type -AssemblyName System.Web.Extensions
 Add-Type -Path $dllPath
+Add-Type -Path (Join-Path $PSScriptRoot 'isolated-diagnostics.cs')
 
 $jsSer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $jsSer.MaxJsonLength = 64 * 1024 * 1024
 
 function Invoke-Rpc($adapter, $method, $obj) {
+    if ($method -ne 'doc.endUndoGroup' -and (!$owned -or $app.Visible -or $app.Documents.Count -ne 1 -or
+        $app.ActiveDocument.ActiveWindow.Hwnd -ne $doc.ActiveWindow.Hwnd)) { throw 'Lost the isolated document.' }
     $dict = if ($null -eq $obj) {
         New-Object 'System.Collections.Generic.Dictionary[string,object]'
     } else {
@@ -33,6 +56,10 @@ function Invoke-Rust($method, $obj) {
     return [EnhancedSearchAddIn.RustCoreBridge]::Invoke($method, $dict)
 }
 
+$private = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('es_live_' + [guid]::NewGuid().ToString('N')))).FullName
+try {
+[IsolatedDiagnostics]::Redirect([EnhancedSearchAddIn.WordSearchAdapter].Assembly, $private)
+if (!$AdapterOnly) {
 # 1. Verify COM ProgID registration, Ribbon XML & Native WinForms Control instantiation
 $connectType = [Type]::GetTypeFromProgID("EnhancedSearchAddIn.Connect")
 if (-not $connectType) { throw "EnhancedSearchAddIn.Connect ProgID not registered!" }
@@ -68,6 +95,7 @@ if (-not $paneType) { throw "EnhancedSearchAddIn.TaskPaneControl ProgID not regi
 $paneObj = [Activator]::CreateInstance($paneType)
 $paneObj.Dispose()
 Write-Host "[$HostApp][Plugin 1] COM ProgID, Ribbon XML & WinForms Control OK (Tab=$($ribbonXml.customUI.ribbon.tabs.tab.label))"
+}
 
 # 2. Verify C# -> Rust DLL FFI directly (macros + validate_query)
 $macrosRes = Invoke-Rust "get_macros" $null
@@ -76,23 +104,46 @@ $valBad = Invoke-Rust "validate_query" @{ options = @{ mode = "regex"; query = "
 if ($valBad["valid"] -ne $false) { throw "Rust validate_query should reject [unclosed" }
 Write-Host "[$HostApp][Plugin 1] C# -> Rust FFI (enhanced_search_core.dll) OK ($($macrosRes['macros'].Count) macros + validate_query)"
 
-$progId = if ($HostApp -eq "Word") { "Word.Application" } else { "KWPS.Application" }
-Write-Host "[$HostApp][Plugin 1] Launching $progId ..."
+$progId = if ($HostApp -eq 'Word') { 'Word.Application' } else { 'KWPS.Application' }
+$processName = if ($HostApp -eq 'Word') { 'WINWORD' } else { 'wps' }
+$initial = @(Get-Process -Name $processName -ErrorAction SilentlyContinue | ForEach-Object Id)
 $app = New-Object -ComObject $progId
+$owned = $false
+$doc = $adapter = $null
+$discard = 0
 try {
-    try { $app.Visible = $false } catch {}
-    try { $app.DisplayAlerts = 0 } catch {}
-
-    try {
-        foreach ($ai in $app.COMAddIns) {
-            if ($ai.ProgId -eq "EnhancedSearchAddIn.Connect") {
-                Write-Host "[$HostApp][Plugin 1] Host COMAddIns: $($ai.ProgId), Connect=$($ai.Connect)"
-            }
-        }
-    } catch {}
-
+    $newIds = @(Get-Process -Name $processName | Where-Object { $_.Id -notin $initial } | ForEach-Object Id)
+    if ($app.Visible -or $app.Documents.Count -or $app.Windows.Count -or !$newIds.Count) {
+        throw 'Refusing to use a shared Office instance.'
+    }
     $doc = $app.Documents.Add()
     try {
+        $owner = [RangeSmokeWindow]::ProcessId($doc.ActiveWindow.Hwnd)
+        $owned = $owner -in $newIds
+        if (!$owned -or $app.Visible -or $app.Documents.Count -ne 1) { throw 'New hidden host was not verified.' }
+        $alerts = $app.DisplayAlerts
+        $actual = [RangeSmokeWindow]::ImagePath($owner)
+        $hostArch = Get-OfficeImageArchitecture -Path $actual
+        $version = (Get-Item -LiteralPath $actual).VersionInfo.FileVersion
+        Write-Host "[$HostApp $version $hostArch] Isolated process $owner, $arch client"
+        $app.DisplayAlerts = 0
+        if (!$AdapterOnly) {
+            if ($hostArch -ne $arch -or $actual -ne $info.Path) { throw 'The active server does not match the registered image.' }
+            $limit = [DateTime]::UtcNow.AddSeconds(8)
+            do {
+                $registered = @($app.COMAddIns | Where-Object { $_.ProgId -eq 'EnhancedSearchAddIn.Connect' })
+                if ($registered.Count -eq 1 -and $registered[0].Connect) { break }
+                Start-Sleep -Milliseconds 150
+            } while ([DateTime]::UtcNow -lt $limit)
+            if ($registered.Count -ne 1 -or !$registered[0].Connect) {
+                throw 'Expected one auto-connected EnhancedSearchAddIn.Connect. No manual connection was attempted.'
+            }
+            Write-Host "[$HostApp] PASS startup COMAddIns entry already connected"
+        }
+        if ($app.Visible -or $app.Documents.Count -ne 1 -or $app.ActiveDocument.ActiveWindow.Hwnd -ne $doc.ActiveWindow.Hwnd) {
+            throw 'Lost the hidden test document.'
+        }
+        $doc.TrackRevisions = $false
         $r = $doc.Range()
         $r.Text = "第十二条 合同金额与条款`r甲方应支付 ¥120,000.00，签署日期 2026年12月28日，电话 13800138000。`r请访问官网 查看 foo 与 foo 的最终条款。`r"
 
@@ -102,12 +153,11 @@ try {
 
         $p2 = $doc.Paragraphs.Item(2).Range
         $idxAmt = $p2.Text.IndexOf("¥120,000.00")
-        if ($idxAmt -ge 0) {
-            $amtRng = $p2.Duplicate
-            $amtRng.SetRange($p2.Start + $idxAmt, $p2.Start + $idxAmt + 11)
-            $amtRng.Font.Bold = 1
-            $amtRng.Font.Color = 0x2626DC
-        }
+        if ($idxAmt -lt 0) { throw "Missing synthetic amount" }
+        $amtRng = $p2.Duplicate
+        $amtRng.SetRange($p2.Start + $idxAmt, $p2.Start + $idxAmt + 11)
+        $amtRng.Font.Bold = 1
+        $amtRng.Font.Color = 0x2626DC
 
         # Insert a real Word Hyperlink into Paragraph 3 before the two `foo` tokens!
         $p3 = $doc.Paragraphs.Item(3).Range
@@ -164,8 +214,10 @@ try {
         Write-Host "[$HostApp][Plugin 1] Live COM -> Rust Boolean+NEAR+SC/TC OK ($($rustBool['matches'].Count) hit(s))"
 
         # 5. Track Changes safety + Highlight lossless clear (4 -> 7 -> 4) + Comment
-        $doc.TrackRevisions = $true
+        # WPS tracks the fixture's own formatting change. Prepare the original color first.
         $amtRng.HighlightColorIndex = 4 # wdBrightGreen
+        $doc.TrackRevisions = $true
+        if (!$doc.TrackRevisions -or $doc.Revisions.Count) { throw 'Expected a clean tracked document.' }
         $hlRes = Invoke-Rpc $adapter "doc.highlightMatches" @{
             matches = @(@{ segmentId = $hit["segmentId"]; start = $hit["start"]; length = $hit["length"]; matchText = $hit["matchText"] })
             color = "yellow"
@@ -174,7 +226,7 @@ try {
         $clrRes = Invoke-Rpc $adapter "doc.clearTempHighlights" $null
         if ($clrRes["count"] -ne 1 -or $amtRng.HighlightColorIndex -ne 4) { throw "Lossless clear failed: expected 4, got $($amtRng.HighlightColorIndex)" }
         if (-not $doc.TrackRevisions) { throw "TrackRevisions was not restored after highlight/clear!" }
-        $amtRng.HighlightColorIndex = 0
+        if ($doc.Revisions.Count) { throw 'Highlighting or restoring a color created a revision.' }
         Write-Host "[$HostApp][Plugin 1] TrackChanges-safe Highlight & lossless restore (4 -> 7 -> 4) OK"
 
         $annoRes = Invoke-Rpc $adapter "doc.annotateMatches" @{
@@ -182,6 +234,7 @@ try {
             action = @{ type = "comment"; comment = "BMADSmokeCheck" }
         }
         if ($annoRes["count"] -ne 1 -or $doc.Comments.Count -lt 1) { throw "Batch annotate comment failed" }
+        if (!$doc.TrackRevisions -or $doc.Revisions.Count) { throw 'Annotation changed tracking state or created a revision.' }
         Write-Host "[$HostApp][Plugin 1] Batch annotate (comment) OK"
 
         # 6. Multi-hit same-paragraph replace AFTER a live Hyperlink under TrackRevisions=true + UndoGroup!
@@ -199,7 +252,7 @@ try {
             $fooRep = Invoke-Rpc $adapter "doc.replaceMatches" @{ replacements = $fooPlan; undoLabel = "HyperlinkMultiReplace" }
             if ($fooRep["count"] -ne 2) { throw "Hyperlink paragraph multi-replace expected 2, got $($fooRep['count'])" }
             $p3After = $doc.Paragraphs.Item(3).Range.Text
-            if ($p3After -notlike "*[foo#1]*[foo#2]*") { throw "Multi-hit hyperlink paragraph replace mismatch: $p3After" }
+            if ($p3After -notmatch '\[foo#1\].*\[foo#2\]') { throw "Multi-hit hyperlink paragraph replace mismatch: $p3After" }
             if ($doc.Hyperlinks.Count -lt 1 -or $doc.Hyperlinks.Item(1).Address -notlike "*example.com/contract*") {
                 throw "Hyperlink was corrupted during paragraph replace!"
             }
@@ -227,21 +280,37 @@ try {
 
         # 8. ReadOnly / ProtectionType rejection check (wdAllowOnlyReading = 3)
         $doc.Protect(3, $false, "")
+        if ($doc.ProtectionType -ne 3) { throw 'Failed to establish read-only protection.' }
         $rejected = $false
         try {
             Invoke-Rpc $adapter "doc.replaceMatches" @{ replacements = @(); undoLabel = "ShouldFail" } | Out-Null
         } catch {
+            if ($_.Exception.Message -notmatch 'Document is (protected against editing|Read-Only)') { throw }
             $rejected = $true
         }
         try { $doc.Unprotect("") } catch {}
         if (-not $rejected) { throw "Protected/ReadOnly document should have been rejected by doc.replaceMatches!" }
         Write-Host "[$HostApp][Plugin 1] ReadOnly/Protected document guard OK"
 
-        $adapter.Dispose()
-        Write-Host "[$HostApp][Plugin 1] ALL LIVE SMOKE CHECKS PASSED!" -ForegroundColor Green
+        if ($AdapterOnly) { Write-Host "[$HostApp] PASS adapter checks only (registration and auto-load not tested)" }
+        else { Write-Host "[$HostApp] PASS installed add-in and live adapter checks" }
     } finally {
-        try { $doc.Close([ref]$false) } catch { try { $doc.Close(0) } catch {} }
+        if ($adapter) { $adapter.Dispose() }
+        if ($doc) { $doc.Close([ref]$discard) }
     }
 } finally {
-    try { $app.Quit([ref]$false) } catch { try { $app.Quit(0) } catch {} }
+    if ($owned) {
+        if (!$app.Visible -and $app.Documents.Count -eq 0) { $app.Quit([ref]$discard) }
+        else { $app.DisplayAlerts = $alerts }
+    }
+    [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app)
+}
+[IsolatedDiagnostics]::Verify($private)
+} finally {
+    $logs = Join-Path $private 'logs'
+    if ([IO.Directory]::Exists($logs)) {
+        [IO.File]::Delete((Join-Path $logs 'addin.log'))
+        [IO.Directory]::Delete($logs)
+    }
+    [IO.Directory]::Delete($private)
 }

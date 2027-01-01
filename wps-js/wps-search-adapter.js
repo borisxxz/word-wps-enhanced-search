@@ -362,6 +362,9 @@
       return { ok: true };
     }
     if (method === 'storage.setBatch') {
+      if (params.expected && root.EnhancedSearchBridge) {
+        return root.EnhancedSearchBridge.updateLocalStorage('es_wps_', params);
+      }
       var entries = params.items || params.entries || {};
       try {
         Object.keys(entries).forEach(function (k) {

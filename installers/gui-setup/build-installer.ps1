@@ -103,20 +103,24 @@ try {
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
     # 3. Compile standalone GUI Setup.exe
-    $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-    if (-not (Test-Path $csc)) { $csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
+    $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+    if (-not (Test-Path $csc)) { $csc = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
     $outExe = Join-Path $pluginRoot "dist\WordEnhancedSearch-Setup-v$Version.exe"
     $manifest = Join-Path $setupDir "setup.manifest"
+    $selfCleanup = Join-Path $setupDir "RemoveSelf.ps1"
     $csFiles = @(
         (Join-Path $setupDir "SetupConfig.cs"),
+        (Join-Path $setupDir "SetupFiles.cs"),
+        (Join-Path $setupDir "SetupRegistry.cs"),
         (Join-Path $setupDir "SetupWizard.cs")
     )
 
     Write-Host "[Installer 1] Compiling single-file GUI installer: $outExe ..."
-    & $csc /nologo /target:winexe /optimize+ /platform:anycpu /out:$outExe `
+    & $csc /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu /out:$outExe `
         /win32icon:$icoPath `
         /win32manifest:$manifest `
         "/resource:$zipPath,Payload.zip" `
+        "/resource:$selfCleanup,RemoveSelf.ps1" `
         /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
         /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
         $csFiles
@@ -125,5 +129,9 @@ try {
     $kb = [Math]::Round((Get-Item $outExe).Length / 1KB, 1)
     Write-Host "[Installer 1] Built successfully: $outExe ($kb KB)" -ForegroundColor Green
 } finally {
-    Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+    $path = Get-Item -LiteralPath $tmpDir -Force
+    if ($path.FullName -ne [IO.Path]::GetFullPath($tmpDir) -or $path.Name -notmatch '^es_setup_build_[0-9a-f]{32}$' -or
+        $path.Parent.FullName -ne [IO.DirectoryInfo]::new([IO.Path]::GetTempPath()).FullName.TrimEnd('\') -or
+        ($path.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected setup build folder.' }
+    Remove-Item -LiteralPath $path.FullName -Recurse -Force
 }

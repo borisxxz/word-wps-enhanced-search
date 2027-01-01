@@ -2,7 +2,7 @@
 #Requires -PSEdition Desktop
 [CmdletBinding()]
 param(
-    [ValidateSet('Inventory','Offline','Layout','Word32','WPS32')][string]$Check = 'Offline',
+    [ValidateSet('Inventory','Offline','Layout','Word32','WPS32','Installer','Wizard','InstalledWord','InstalledWPS')][string]$Check = 'Offline',
     [switch]$AllowTemporaryWpsEntry,
     [switch]$CrossScreen
 )
@@ -53,6 +53,21 @@ if ($Check -eq 'Inventory') {
 }
 if ($Check -eq 'Layout') {
     Invoke-DesktopCheck 'pane-scale-matrix.ps1'
+    return
+}
+if ($Check -eq 'Installer') {
+    Invoke-DesktopCheck 'installer-lifecycle.ps1'
+    Invoke-DesktopCheck 'registration-smoke.ps1'
+    Invoke-DesktopCheck 'wps-profile-smoke.ps1'
+    Write-Host 'PASS installer checks with isolated registry and user directories. No Office process started.'
+    return
+}
+if ($Check -eq 'Wizard') {
+    Invoke-DesktopCheck 'installer-lifecycle.ps1' @('-Wizard')
+    return
+}
+if ($Check -in 'InstalledWord','InstalledWPS') {
+    Invoke-DesktopCheck 'live-com-smoke.ps1' @('-HostApp',$Check.Substring('Installed'.Length))
     return
 }
 if ($Check -eq 'Offline') {

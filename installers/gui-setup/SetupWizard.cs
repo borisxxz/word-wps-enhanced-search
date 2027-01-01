@@ -9,8 +9,6 @@ using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
@@ -48,30 +46,38 @@ namespace PluginSetup
 
     internal static class InstallerEngine
     {
-        private const string UninstallRegBase = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
+        private static string localRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        private static string roamingRoot = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
         public static string DefaultInstallDir()
         {
-            return Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                SetupConfig.DefaultDirName);
+            return Path.Combine(localRoot, SetupConfig.DefaultDirName);
         }
 
         public static string GetExistingInstallDir()
         {
-            try
+            return SetupRegistry.Location();
+        }
+
+        private static string ResolveDirectory(string requested, string previous)
+        {
+            string dir = SetupFiles.Normalize(string.IsNullOrWhiteSpace(requested) ? previous ?? DefaultInstallDir() : requested);
+            if (previous != null && !string.Equals(SetupFiles.Normalize(previous), dir, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("An installation already exists at " + previous + ". Uninstall it before changing folders.");
+            return dir;
+        }
+
+        private static void RunExclusive(Action action)
+        {
+            using (var mutex = new System.Threading.Mutex(false, @"Local\WordEnhancedSearch.Setup"))
             {
-                using (var k = Registry.CurrentUser.OpenSubKey(UninstallRegBase + SetupConfig.AppId))
+                try
                 {
-                    if (k != null)
-                    {
-                        string loc = Convert.ToString(k.GetValue("InstallLocation"));
-                        if (!string.IsNullOrWhiteSpace(loc)) return loc;
-                    }
+                    if (!mutex.WaitOne(0)) throw new IOException("Another setup is running. Wait for it to finish.");
                 }
+                catch (System.Threading.AbandonedMutexException) { }
+                try { action(); } finally { mutex.ReleaseMutex(); }
             }
-            catch { }
-            return null;
         }
 
         public static bool DetectWordInstalled()
@@ -122,397 +128,58 @@ namespace PluginSetup
             return running;
         }
 
-        public static void Install(
-            string installDir,
-            bool registerWord,
-            bool registerWps,
-            bool registerUninstall,
-            Action<int, string> onProgress)
+        public static void Install(string installDir, bool registerWord, bool registerWps,
+            bool registerUninstall, Action<int, string> onProgress)
         {
-            Action<int, string> report = (pct, msg) => { if (onProgress != null) onProgress(pct, msg); };
-            if (string.IsNullOrWhiteSpace(installDir)) installDir = DefaultInstallDir();
-            installDir = Path.GetFullPath(installDir.Trim());
-
-            report(8, "Preparing install folder: " + installDir);
-            Directory.CreateDirectory(installDir);
-
-            // 1. Extract embedded Payload.zip
-            report(22, "Extracting plugin binaries & Rust core...");
-            var asm = Assembly.GetExecutingAssembly();
-            using (var resStream = asm.GetManifestResourceStream("Payload.zip"))
+            var report = onProgress ?? delegate { };
+            RunExclusive(() =>
             {
-                if (resStream == null)
-                    throw new InvalidOperationException("Embedded Payload.zip resource is missing.");
-                using (var zip = new ZipArchive(resStream, ZipArchiveMode.Read))
+                string previous = GetExistingInstallDir();
+                string dir = ResolveDirectory(installDir, previous);
+                report(8, "Checking installation folder: " + dir);
+                using (var files = new SetupFiles(dir, previous != null, SetupRegistry.Inventory()))
+                using (var registry = new SetupRegistry())
                 {
-                    foreach (var entry in zip.Entries)
-                    {
-                        if (string.IsNullOrEmpty(entry.Name)) continue;
-                        string destPath = Path.GetFullPath(Path.Combine(installDir, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
-                        if (!destPath.StartsWith(installDir, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidOperationException("Unsafe archive path: " + entry.FullName);
-                        string parent = Path.GetDirectoryName(destPath);
-                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                        ExtractEntrySafely(entry, destPath);
-                    }
+                    var inventory = files.Install(report);
+                    report(58, "Registering the per-user COM classes and selected hosts...");
+                    registry.Register(dir, files, inventory, registerWord, registerWps, registerUninstall);
+                    report(94, "Finishing installation...");
+                    files.Commit();
+                    registry.Commit();
                 }
-            }
-
-            string dllPath = Path.Combine(installDir, SetupConfig.ManagedDllName);
-            if (!File.Exists(dllPath))
-                throw new FileNotFoundException("Extracted managed DLL not found: " + dllPath);
-
-            bool hasX64 = File.Exists(Path.Combine(installDir, @"native\x64\" + SetupConfig.NativeDllName));
-            bool hasX86 = File.Exists(Path.Combine(installDir, @"native\x86\" + SetupConfig.NativeDllName));
-            if (!hasX64 && !hasX86)
-                throw new FileNotFoundException("Extracted Rust native DLL not found.");
-
-            // 2. Copy self as Uninstall.exe
-            report(42, "Creating uninstaller (Uninstall.exe)...");
-            string selfExe = asm.Location;
-            string uninstExe = Path.Combine(installDir, "Uninstall.exe");
-            if (!string.IsNullOrEmpty(selfExe) && !string.Equals(Path.GetFullPath(selfExe), Path.GetFullPath(uninstExe), StringComparison.OrdinalIgnoreCase))
-            {
-                CopyFileSafely(selfExe, uninstExe);
-            }
-
-            // 3. Register COM ProgID + CLSID in per-arch HKCU views
-            report(58, "Registering COM classes (HKCU, no admin required)...");
-            string asmFullName = AssemblyName.GetAssemblyName(dllPath).FullName;
-            string codeBase = new Uri(dllPath).AbsoluteUri;
-
-            if (hasX64)
-            {
-                RegisterComClass(RegistryView.Registry64, SetupConfig.ConnectGuid, SetupConfig.ConnectProgId, SetupConfig.ConnectClass, asmFullName, codeBase, false);
-                RegisterComClass(RegistryView.Registry64, SetupConfig.PaneGuid, SetupConfig.PaneProgId, SetupConfig.PaneClass, asmFullName, codeBase, true);
-            }
-            else
-            {
-                UnregisterComClsid(RegistryView.Registry64);
-            }
-
-            if (hasX86)
-            {
-                RegisterComClass(RegistryView.Registry32, SetupConfig.ConnectGuid, SetupConfig.ConnectProgId, SetupConfig.ConnectClass, asmFullName, codeBase, false);
-                RegisterComClass(RegistryView.Registry32, SetupConfig.PaneGuid, SetupConfig.PaneProgId, SetupConfig.PaneClass, asmFullName, codeBase, true);
-            }
-            else
-            {
-                UnregisterComClsid(RegistryView.Registry32);
-            }
-
-            // 4. Register Word Add-in (also read by WPS Office!)
-            if (registerWord || registerWps)
-            {
-                report(72, "Registering Office / Word COM Add-in entry...");
-                using (var addinKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Office\Word\Addins\" + SetupConfig.ConnectProgId))
-                {
-                    addinKey.SetValue("FriendlyName", SetupConfig.FriendlyName, RegistryValueKind.String);
-                    addinKey.SetValue("Description", SetupConfig.Description, RegistryValueKind.String);
-                    addinKey.SetValue("LoadBehavior", 3, RegistryValueKind.DWord);
-                }
-                ClearOfficeResiliency(SetupConfig.ConnectProgId, SetupConfig.ManagedDllName);
-            }
-
-            // 5. Register WPS Office AddinsWL (strictly idempotent: NEVER wipes sibling add-ins!)
-            if (registerWps)
-            {
-                report(84, "Adding to WPS Office whitelist (AddinsWL)...");
-                string[] wlPaths = {
-                    @"Software\Kingsoft\Office\WPS\AddinsWL",
-                    @"Software\Kingsoft\Office\6.0\wps\AddinsWL"
-                };
-                foreach (string wl in wlPaths)
-                {
-                    using (var k = Registry.CurrentUser.CreateSubKey(wl))
-                    {
-                        k.SetValue(SetupConfig.ConnectProgId, "", RegistryValueKind.String);
-                    }
-                }
-            }
-
-            // 6. Register Windows Apps & Features (Add/Remove Programs) entry
-            if (registerUninstall)
-            {
-                report(94, "Registering Windows Apps & Features uninstaller...");
-                long totalBytes = ComputeDirectoryBytes(installDir);
-                int estKb = (int)Math.Max(128, totalBytes / 1024);
-                string icoPath = Path.Combine(installDir, "app.ico");
-                using (var uk = Registry.CurrentUser.CreateSubKey(UninstallRegBase + SetupConfig.AppId))
-                {
-                    uk.SetValue("DisplayName", SetupConfig.FriendlyName, RegistryValueKind.String);
-                    uk.SetValue("DisplayVersion", SetupConfig.Version, RegistryValueKind.String);
-                    uk.SetValue("Publisher", SetupConfig.Publisher, RegistryValueKind.String);
-                    uk.SetValue("URLInfoAbout", SetupConfig.RepoUrl, RegistryValueKind.String);
-                    uk.SetValue("InstallLocation", installDir, RegistryValueKind.String);
-                    uk.SetValue("DisplayIcon", File.Exists(icoPath) ? icoPath : uninstExe, RegistryValueKind.String);
-                    uk.SetValue("UninstallString", "\"" + uninstExe + "\" --uninstall", RegistryValueKind.String);
-                    uk.SetValue("QuietUninstallString", "\"" + uninstExe + "\" --uninstall --silent", RegistryValueKind.String);
-                    uk.SetValue("EstimatedSize", estKb, RegistryValueKind.DWord);
-                    uk.SetValue("NoModify", 1, RegistryValueKind.DWord);
-                    uk.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-                    uk.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"), RegistryValueKind.String);
-                }
-            }
-
-            report(100, "Installation completed successfully!");
+            });
+            report(100, "Installation completed.");
         }
 
         public static void Uninstall(string installDir, bool purgeUserData, Action<int, string> onProgress)
         {
-            Action<int, string> report = (pct, msg) => { if (onProgress != null) onProgress(pct, msg); };
-
-            if (string.IsNullOrWhiteSpace(installDir))
-                installDir = GetExistingInstallDir() ?? DefaultInstallDir();
-
-            report(18, "Removing Word / Office Add-in registration...");
-            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Office\Word\Addins\" + SetupConfig.ConnectProgId, false); } catch { }
-
-            report(34, "Removing from WPS Office AddinsWL (preserving other plugins)...");
-            foreach (string wl in new[] { @"Software\Kingsoft\Office\WPS\AddinsWL", @"Software\Kingsoft\Office\6.0\wps\AddinsWL" })
+            var report = onProgress ?? delegate { };
+            RunExclusive(() =>
             {
-                try
+                string previous = GetExistingInstallDir();
+                if (previous != null)
                 {
-                    using (var k = Registry.CurrentUser.OpenSubKey(wl, true))
-                        if (k != null) k.DeleteValue(SetupConfig.ConnectProgId, false);
-                }
-                catch { }
-            }
-
-            // Remove from Office DoNotDisableAddinList without touching other add-ins
-            try
-            {
-                using (var off = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office"))
-                {
-                    if (off != null)
+                    string dir = ResolveDirectory(installDir, previous);
+                    report(12, "Checking the registered installation...");
+                    using (var files = new SetupFiles(dir, true, SetupRegistry.Inventory()))
+                    using (var registry = new SetupRegistry())
                     {
-                        foreach (string ver in off.GetSubKeyNames())
-                        {
-                            if (!Regex.IsMatch(ver, @"^\d+\.\d+$")) continue;
-                            try
-                            {
-                                using (var dnd = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office\" + ver + @"\Word\Resiliency\DoNotDisableAddinList", true))
-                                    if (dnd != null) dnd.DeleteValue(SetupConfig.ConnectProgId, false);
-                            }
-                            catch { }
-                        }
+                        files.Remove(report);
+                        report(46, "Removing this add-in's registration...");
+                        registry.Unregister();
+                        report(72, "Removing package files...");
+                        files.Commit();
+                        registry.Commit();
                     }
                 }
-            }
-            catch { }
-
-            report(52, "Unregistering COM CLSID & ProgID...");
-            UnregisterComClsid(RegistryView.Registry64);
-            UnregisterComClsid(RegistryView.Registry32);
-            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\" + SetupConfig.ConnectProgId, false); } catch { }
-            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Classes\" + SetupConfig.PaneProgId, false); } catch { }
-
-            report(68, "Removing Windows Apps & Features entry...");
-            try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegBase + SetupConfig.AppId, false); } catch { }
-
-            if (purgeUserData)
-            {
-                report(80, "Removing local user settings, logs & encrypted config...");
-                string roam = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), SetupConfig.DataDirName);
-                string local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), SetupConfig.DataDirName);
-                TryDeleteDir(roam);
-                // Only delete local logs/cache if different from installDir (installDir is cleaned below)
-                if (!string.Equals(Path.GetFullPath(local), Path.GetFullPath(installDir), StringComparison.OrdinalIgnoreCase))
-                    TryDeleteDir(local);
-            }
-
-            report(92, "Cleaning installed files...");
-            if (!string.IsNullOrWhiteSpace(installDir) && Directory.Exists(installDir))
-            {
-                string selfExe = Assembly.GetExecutingAssembly().Location ?? "";
-                bool runningFromInstallDir = !string.IsNullOrEmpty(selfExe) &&
-                    Path.GetFullPath(selfExe).StartsWith(Path.GetFullPath(installDir), StringComparison.OrdinalIgnoreCase);
-
-                if (!runningFromInstallDir)
+                if (purgeUserData)
                 {
-                    TryDeleteDir(installDir);
+                    report(85, "Removing saved settings and plug-in logs...");
+                    SetupFiles.PurgeData(Path.Combine(roamingRoot, SetupConfig.DataDirName),
+                        Path.Combine(localRoot, SetupConfig.DataDirName));
                 }
-                else
-                {
-                    // Delete everything we can immediately, then schedule clean folder removal after exit
-                    foreach (string f in Directory.GetFiles(installDir, "*", SearchOption.AllDirectories))
-                    {
-                        if (string.Equals(Path.GetFullPath(f), Path.GetFullPath(selfExe), StringComparison.OrdinalIgnoreCase)) continue;
-                        try { File.Delete(f); } catch { }
-                    }
-                    ScheduleDelayedFolderDelete(installDir);
-                }
-            }
-
-            report(100, "Uninstall completed!");
-        }
-
-        private static void ExtractEntrySafely(ZipArchiveEntry entry, string destPath)
-        {
-            try
-            {
-                entry.ExtractToFile(destPath, true);
-            }
-            catch (IOException)
-            {
-                // If locked by an open host, rename old binary aside (.old) so new file extracts cleanly
-                string bak = destPath + ".old." + DateTime.UtcNow.Ticks;
-                try
-                {
-                    File.Move(destPath, bak);
-                    entry.ExtractToFile(destPath, true);
-                }
-                catch
-                {
-                    throw new IOException("File is currently in use (please close Word / WPS Office and retry): " + Path.GetFileName(destPath));
-                }
-            }
-        }
-
-        private static void CopyFileSafely(string src, string dst)
-        {
-            try { File.Copy(src, dst, true); }
-            catch (IOException)
-            {
-                string bak = dst + ".old." + DateTime.UtcNow.Ticks;
-                File.Move(dst, bak);
-                File.Copy(src, dst, true);
-            }
-        }
-
-        private static void RegisterComClass(RegistryView view, string guid, string progId, string className, string asmFullName, string codeBase, bool isControl)
-        {
-            using (var hkcu = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
-            {
-                using (var pKey = hkcu.CreateSubKey(@"Software\Classes\" + progId))
-                {
-                    pKey.SetValue("", className, RegistryValueKind.String);
-                    using (var pClsid = pKey.CreateSubKey("CLSID"))
-                        pClsid.SetValue("", guid, RegistryValueKind.String);
-                }
-                using (var cKey = hkcu.CreateSubKey(@"Software\Classes\CLSID\" + guid))
-                {
-                    cKey.SetValue("", className, RegistryValueKind.String);
-                    using (var ip = cKey.CreateSubKey("InprocServer32"))
-                    {
-                        ip.SetValue("", "mscoree.dll", RegistryValueKind.String);
-                        ip.SetValue("ThreadingModel", "Both", RegistryValueKind.String);
-                        ip.SetValue("Class", className, RegistryValueKind.String);
-                        ip.SetValue("Assembly", asmFullName, RegistryValueKind.String);
-                        ip.SetValue("RuntimeVersion", "v4.0.30319", RegistryValueKind.String);
-                        ip.SetValue("CodeBase", codeBase, RegistryValueKind.String);
-                    }
-                    using (var pi = cKey.CreateSubKey("ProgId"))
-                        pi.SetValue("", progId, RegistryValueKind.String);
-                    using (var cat = cKey.CreateSubKey(@"Implemented Categories\{62C8FE65-4EBB-45E7-B440-6E39B2CDBF29}")) { }
-                    if (isControl)
-                    {
-                        using (var ctrl = cKey.CreateSubKey("Control")) { }
-                        using (var misc = cKey.CreateSubKey("MiscStatus"))
-                        {
-                            misc.SetValue("", "0", RegistryValueKind.String);
-                            using (var m1 = misc.CreateSubKey("1"))
-                                m1.SetValue("", "131473", RegistryValueKind.String);
-                        }
-                    }
-                }
-            }
-        }
-
-        private static void UnregisterComClsid(RegistryView view)
-        {
-            using (var hkcu = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
-            {
-                try { hkcu.DeleteSubKeyTree(@"Software\Classes\CLSID\" + SetupConfig.ConnectGuid, false); } catch { }
-                try { hkcu.DeleteSubKeyTree(@"Software\Classes\CLSID\" + SetupConfig.PaneGuid, false); } catch { }
-            }
-        }
-
-        private static void ClearOfficeResiliency(string progId, string dllLeaf)
-        {
-            var versions = new List<string> { "15.0", "16.0" };
-            try
-            {
-                using (var off = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office"))
-                {
-                    if (off != null)
-                    {
-                        foreach (string sub in off.GetSubKeyNames())
-                            if (Regex.IsMatch(sub, @"^\d+\.\d+$") && !versions.Contains(sub))
-                                versions.Add(sub);
-                    }
-                }
-            }
-            catch { }
-
-            foreach (string ver in versions)
-            {
-                string resBase = @"Software\Microsoft\Office\" + ver + @"\Word\Resiliency";
-                try
-                {
-                    using (var dnd = Registry.CurrentUser.CreateSubKey(resBase + @"\DoNotDisableAddinList"))
-                        dnd.SetValue(progId, 1, RegistryValueKind.DWord);
-                }
-                catch { }
-
-                foreach (string badSub in new[] { "CrashingAddinList", "DisabledItems" })
-                {
-                    try
-                    {
-                        using (var k = Registry.CurrentUser.OpenSubKey(resBase + "\\" + badSub, true))
-                        {
-                            if (k == null) continue;
-                            foreach (string vn in k.GetValueNames())
-                            {
-                                object raw = k.GetValue(vn);
-                                string text = raw is byte[] ? Encoding.Unicode.GetString((byte[])raw) : Convert.ToString(raw);
-                                if (vn.IndexOf(progId, StringComparison.OrdinalIgnoreCase) >= 0
-                                    || (!string.IsNullOrEmpty(text) && (text.IndexOf(progId, StringComparison.OrdinalIgnoreCase) >= 0
-                                    || text.IndexOf(dllLeaf, StringComparison.OrdinalIgnoreCase) >= 0)))
-                                {
-                                    k.DeleteValue(vn, false);
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }
-            }
-        }
-
-        private static long ComputeDirectoryBytes(string dir)
-        {
-            long sum = 0;
-            try
-            {
-                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
-                {
-                    try { sum += new FileInfo(f).Length; } catch { }
-                }
-            }
-            catch { }
-            return sum;
-        }
-
-        private static void TryDeleteDir(string dir)
-        {
-            try { if (Directory.Exists(dir)) Directory.Delete(dir, true); } catch { }
-        }
-
-        private static void ScheduleDelayedFolderDelete(string dir)
-        {
-            try
-            {
-                string safeDir = dir.Replace("\"", "");
-                var psi = new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + safeDir + "\"")
-                {
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                };
-                Process.Start(psi);
-            }
-            catch { }
+            });
+            report(100, "Uninstall completed.");
         }
     }
 
@@ -595,11 +262,14 @@ namespace PluginSetup
             try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
 
             BuildLayout();
+            FormClosing += (s, e) => { if (_busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+            _chkWord.Checked = SetupRegistry.Option("Word");
+            _chkWps.Checked = SetupRegistry.Option("WPS");
+            _chkAppsEntry.Checked = SetupRegistry.Option("AppsEntry");
             if (!string.IsNullOrWhiteSpace(overrideDir)) _txtInstallDir.Text = overrideDir;
             else if (!string.IsNullOrWhiteSpace(_existingDir)) _txtInstallDir.Text = _existingDir;
             else _txtInstallDir.Text = InstallerEngine.DefaultInstallDir();
 
-            RefreshEnvironmentStatus();
             ApplyLocalization();
             ShowStep(_uninstallOnlyMode ? 4 : 0);
         }
@@ -778,7 +448,7 @@ namespace PluginSetup
                 : (_isZh ? new[] { "1. 欢迎使用", "2. 安装选项", "3. 正在安装", "4. 安装完成" } : new[] { "1. Welcome", "2. Options", "3. Installing", "4. Finish" });
 
             int y = S(188);
-            int curIdx = (_step == 4) ? 0 : (_finishedUninstall ? 2 : _step);
+            int curIdx = (_step == 4) ? 0 : (_finishedUninstall ? (_busy ? 1 : 2) : _step);
             for (int i = 0; i < steps.Length; i++)
             {
                 bool active = i == curIdx;
@@ -994,7 +664,7 @@ namespace PluginSetup
 
             _lblEnvWps.ForeColor = hasWps ? ColOk : ColMuted;
             _lblEnvWps.Text = hasWps
-                ? (_isZh ? "✓ 已检测到 WPS Office（将自动写入白名单）" : "✓ WPS Office detected (auto-whitelist)")
+                ? (_isZh ? "✓ 已检测到 WPS Office" : "✓ WPS Office detected")
                 : (_isZh ? "○ 未检测到 WPS Office（仍可预注册）" : "○ WPS Office not detected");
 
             _pnlRunWarn.Visible = running.Count > 0;
@@ -1018,6 +688,44 @@ namespace PluginSetup
             }
         }
 
+        private string UninstallPath
+        {
+            get { return _uninstallOnlyMode ? _txtInstallDir.Text : _existingDir ?? _txtInstallDir.Text; }
+        }
+
+        private void LocalizeDone()
+        {
+            if (_finishedUninstall)
+            {
+                bool purge = _chkPurgeData.Checked;
+                _lblDoneTitle.Text = _isZh ? "✓ 卸载已完成" : "✓ Uninstall Complete";
+                _lblDoneSub.Text = _isZh
+                    ? (SetupConfig.ShortTitleZh + " 已从本机安全移除，其他 Word / WPS 插件未受影响。")
+                    : (SetupConfig.ShortTitleEn + " has been cleanly removed from this computer.");
+                _lblDoneSummary.Text = _isZh
+                    ? ("已移除本插件的注册和加载许可。\r\n" + (purge ? "已清除本地设置和插件日志。" : "已保留您的设置和插件日志，重装后可继续使用。"))
+                    : ("Removed the add-in registration and WPS permissions.\r\n" + (purge ? "Settings and plug-in logs were removed." : "Your settings and plug-in logs were kept."));
+                _btnOpenFolder.Visible = false;
+            }
+            else
+            {
+                bool regUn = _chkAppsEntry.Checked;
+                string dir = _txtInstallDir.Text;
+                _lblDoneTitle.Text = _isZh ? "✓ 安装已完成！" : "✓ Installation Complete!";
+                _lblDoneSub.Text = _isZh
+                    ? "重新打开所选应用，查看「增强搜索」选项卡。"
+                    : "Reopen the selected apps and look for the Enhanced Search tab.";
+                _lblDoneSummary.Text = _isZh
+                    ? ("安装目录  " + dir + "\r\n\r\n" +
+                       "若未看到选项卡，请检查加载项列表中「增强搜索」的状态。\r\n" +
+                       (regUn ? "可从 Windows「已安装的应用」中卸载。" : "如需卸载，请运行安装目录中的 Uninstall.exe。"))
+                    : ("Installed in " + dir + "\r\n\r\n" +
+                       "If the tab is missing, check Enhanced Search in the add-ins list.\r\n" +
+                       (regUn ? "Uninstall from Windows Settings." : "Run Uninstall.exe in the installation folder to remove it."));
+                _btnOpenFolder.Visible = true;
+            }
+        }
+
         private void ApplyLocalization()
         {
             Text = (_isZh ? SetupConfig.NameZh : SetupConfig.NameEn) + " - " + (_isZh ? "安装向导" : "Setup") + " v" + SetupConfig.Version;
@@ -1033,24 +741,23 @@ namespace PluginSetup
             _lblOptTitle.Text = _isZh ? "选择安装位置与宿主集成" : "Install Location & Host Integration";
             _lblDirLbl.Text = _isZh ? "目标文件夹（免管理员权限，写入当前用户目录）：" : "Destination Folder (Per-user, no admin required):";
             _btnBrowse.Text = _isZh ? "浏览..." : "Browse...";
-            _chkWord.Text = _isZh ? "注册到 Microsoft Word（COM 加载项 + 自动防禁用保护）" : "Register for Microsoft Word (COM Add-in + Resiliency protection)";
-            _chkWps.Text = _isZh ? "注册到 WPS 文字（写入 AddinsWL 白名单，绝不影响其他插件）" : "Register for WPS Office (Idempotent AddinsWL whitelist)";
-            _chkAppsEntry.Text = _isZh ? "在 Windows「应用和功能」中注册正规卸载程序" : "Register in Windows 'Apps & Features' for standard uninstall";
+            _chkWord.Text = _isZh ? "在 Microsoft Word 中注册 COM 加载项" : "Register the Microsoft Word COM add-in";
+            _chkWps.Text = _isZh ? "在 WPS 文字中加载（需共用 Word 注册项并加入 AddinsWL）" : "Enable WPS Writer using the Word entry and AddinsWL";
+            _chkAppsEntry.Text = _isZh ? "在 Windows「已安装的应用」中显示卸载入口" : "Show the uninstaller in Windows Settings";
             _lblSpaceNote.Text = _isZh
-                ? "所需磁盘空间约 2.5 MB · 升级安装不会丢失您已保存的配置、收藏表达式与加密密钥。"
-                : "Required disk space: ~2.5 MB · Upgrading preserves your saved profiles, favorites & encrypted keys.";
+                ? "升级保留您的收藏、清洗方案和自动加载设置。更换安装目录前，请先卸载旧版。"
+                : "Upgrades keep saved searches, profiles and startup choices. Uninstall first to change folders.";
 
             _lblUnTitle.Text = _isZh ? ("卸载 " + SetupConfig.ShortTitleZh) : ("Uninstall " + SetupConfig.ShortTitleEn);
             _lblUnSub.Text = _isZh
                 ? "此操作将从 Microsoft Word 与 WPS 文字中安全注销本插件，并移除安装目录中的程序文件（不会影响其他已安装插件）。"
                 : "This will cleanly unregister the add-in from Word & WPS Office and remove installed binaries (sibling plugins stay intact).";
-            _lblUnPath.Text = (_isZh ? "安装路径：" : "Installed at: ") + (_existingDir ?? _txtInstallDir.Text);
             _chkPurgeData.Text = _isZh
-                ? "同时删除本地保存的配置、收藏表达式、日志与加密 API 密钥"
-                : "Also delete local settings, favorites, logs & encrypted API keys";
+                ? "同时删除本地设置、收藏、清洗方案、搜索历史和插件日志"
+                : "Also delete settings, favorites, profiles, search history and plug-in logs";
 
             _btnOpenFolder.Text = _isZh ? "打开安装目录" : "Open Folder";
-            RefreshEnvironmentStatus();
+            if (_step == 0) RefreshEnvironmentStatus();
             UpdateFooterButtons();
         }
 
@@ -1069,7 +776,8 @@ namespace PluginSetup
             int top = (_pnlFooter.ClientSize.Height - _btnNext.Height) / 2;
             int gap = S(10);
 
-            if (_btnCancel.Visible)
+            // Child.Visible is false until the parent form has been shown.
+            if (_step != 3)
             {
                 _btnCancel.Location = new Point(right - _btnCancel.Width, top);
                 right = _btnCancel.Left - gap;
@@ -1077,7 +785,7 @@ namespace PluginSetup
             _btnNext.Location = new Point(right - _btnNext.Width, top);
             right = _btnNext.Left - gap;
 
-            if (_btnBack.Visible)
+            if (_step == 1 || (_step == 4 && !_uninstallOnlyMode))
             {
                 _btnBack.Location = new Point(right - _btnBack.Width, top);
             }
@@ -1090,6 +798,7 @@ namespace PluginSetup
         private void UpdateFooterButtons()
         {
             _btnBack.Visible = (_step == 1) || (_step == 4 && !_uninstallOnlyMode);
+            _btnLang.Enabled = !_busy;
             _btnBack.Enabled = !_busy;
             _btnBack.Text = _isZh ? "< 上一步" : "< Back";
 
@@ -1117,12 +826,14 @@ namespace PluginSetup
             }
             else if (_step == 3)
             {
+                LocalizeDone();
                 _btnNext.Text = _isZh ? "完成" : "Finish";
                 _btnNext.BackColor = ColOk;
                 _btnNext.FlatAppearance.BorderColor = ColOk;
             }
             else if (_step == 4)
             {
+                _lblUnPath.Text = (_isZh ? "安装路径：" : "Installed at: ") + UninstallPath;
                 _btnNext.Text = _isZh ? "确认卸载" : "Uninstall";
                 _btnNext.BackColor = ColDanger;
                 _btnNext.FlatAppearance.BorderColor = ColDanger;
@@ -1170,18 +881,7 @@ namespace PluginSetup
                 });
 
                 _busy = false;
-                _lblDoneTitle.Text = _isZh ? "✓ 安装已完成！" : "✓ Installation Complete!";
-                _lblDoneSub.Text = _isZh
-                    ? ("现在打开 Microsoft Word 或 WPS 文字，即可在顶部功能区看到「" + SetupConfig.RibbonTabZh + "」选项卡。")
-                    : ("Open Microsoft Word or WPS Office now to use the '" + SetupConfig.RibbonTabEn + "' Ribbon tab.");
-                _lblDoneSummary.Text = _isZh
-                    ? ("安装目录：" + dir + "\r\n\r\n" +
-                       "• 如 WPS 首次未显示插件选项卡，请在 WPS「文件 → 选项 → 信任中心」勾选“启用所有第三方COM加载项”并重启。\r\n" +
-                       "• 如需卸载，可在 Windows「设置 → 应用 → 已安装的应用」中随时一键卸载。")
-                    : ("Installed to: " + dir + "\r\n\r\n" +
-                       "• If WPS hides third-party add-ins on first launch, enable 'Trust third-party COM add-ins' in WPS Trust Center and restart.\r\n" +
-                       "• Uninstall anytime via Windows Settings -> Apps -> Installed Apps.");
-                _btnOpenFolder.Visible = true;
+                _txtInstallDir.Text = InstallerEngine.GetExistingInstallDir() ?? dir;
                 ShowStep(3);
             }
             catch (Exception ex)
@@ -1199,7 +899,7 @@ namespace PluginSetup
 
         private async void StartUninstallAsync()
         {
-            string dir = _existingDir ?? _txtInstallDir.Text;
+            string dir = UninstallPath;
             bool purge = _chkPurgeData.Checked;
 
             _busy = true;
@@ -1226,20 +926,13 @@ namespace PluginSetup
                 });
 
                 _busy = false;
-                _lblDoneTitle.Text = _isZh ? "✓ 卸载已完成" : "✓ Uninstall Complete";
-                _lblDoneSub.Text = _isZh
-                    ? (SetupConfig.ShortTitleZh + " 已从本机安全移除，其他 Word / WPS 插件未受影响。")
-                    : (SetupConfig.ShortTitleEn + " has been cleanly removed from this computer.");
-                _lblDoneSummary.Text = _isZh
-                    ? ("已注销所有 COM 与白名单项。\r\n" + (purge ? "本地用户配置与密钥已同步清除。" : "您的个人配置与密钥已保留（重装即可恢复）。"))
-                    : ("All COM and whitelist entries were removed.\r\n" + (purge ? "Local settings & encrypted keys were purged." : "Your personal settings were kept for future reinstalls."));
-                _btnOpenFolder.Visible = false;
                 ShowStep(3);
             }
             catch (Exception ex)
             {
                 _busy = false;
                 _txtLog.AppendText("\r\n[ERROR] " + ex.Message + "\r\n");
+                _finishedUninstall = false;
                 MessageBox.Show(ex.Message, _isZh ? "卸载提示" : "Uninstall Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 ShowStep(4);
             }
@@ -1276,14 +969,11 @@ namespace PluginSetup
         [STAThread]
         public static int Main(string[] args)
         {
-            DpiUtil.EnablePerMonitorDpi();
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-
             bool silent = false;
-            bool uninstall = false;
+            bool uninstall = string.Equals(Path.GetFileName(Assembly.GetExecutingAssembly().Location),
+                SetupFiles.Uninstaller, StringComparison.OrdinalIgnoreCase);
             bool purge = false;
-            string customDir = null;
+            string customDir = uninstall ? Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) : null;
             string shotDir = null;
 
             foreach (string raw in args)
@@ -1296,6 +986,12 @@ namespace PluginSetup
                 else if (a.StartsWith("--screenshot=", StringComparison.OrdinalIgnoreCase)) shotDir = a.Substring(13).Trim('"');
             }
 
+            if (!silent)
+            {
+                DpiUtil.EnablePerMonitorDpi();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+            }
             if (!string.IsNullOrWhiteSpace(shotDir))
             {
                 using (var f = new SetupWizardForm(false, customDir))
@@ -1308,7 +1004,8 @@ namespace PluginSetup
                 try
                 {
                     if (uninstall) InstallerEngine.Uninstall(customDir, purge, (p, m) => Console.WriteLine("[" + p + "%] " + m));
-                    else InstallerEngine.Install(customDir ?? InstallerEngine.DefaultInstallDir(), true, true, true, (p, m) => Console.WriteLine("[" + p + "%] " + m));
+                    else InstallerEngine.Install(customDir, SetupRegistry.Option("Word"), SetupRegistry.Option("WPS"),
+                        SetupRegistry.Option("AppsEntry"), (p, m) => Console.WriteLine("[" + p + "%] " + m));
                     return 0;
                 }
                 catch (Exception ex)
