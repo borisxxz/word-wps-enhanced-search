@@ -1,11 +1,12 @@
-﻿param(
-    [string]$BinDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "dist\win-com"),
-    [switch]$RequireX86
-)
+﻿[CmdletBinding()]
+param([string]$BinDir)
 
 $ErrorActionPreference = "Stop"
+if (!$BinDir) { $BinDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\win-com' }
 $dllPath = Join-Path $BinDir "EnhancedSearchAddIn.dll"
-if (-not (Test-Path -LiteralPath $dllPath)) { throw "Missing managed DLL: $dllPath" }
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'installers\windows-x64.ps1')
+$native = Join-Path $BinDir 'native\x64\enhanced_search_core.dll'
+foreach ($file in $dllPath,$native) { Assert-X64Image (Resolve-Path -LiteralPath $file).ProviderPath }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("es_arch_smoke_" + [Guid]::NewGuid().ToString("N"))
 $created = New-Item -ItemType Directory -Path $tmp
@@ -23,7 +24,7 @@ public static class ArchSmoke
     {
         try
         {
-            string arch = IntPtr.Size == 8 ? "x64" : "x86";
+            const string arch = "x64";
             string root = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, arch);
             IsolatedDiagnostics.Redirect(typeof(RustCoreBridge).Assembly, root);
             AdapterRangeSmoke.Run();
@@ -34,7 +35,7 @@ public static class ArchSmoke
                     { "id", "p0" },
                     { "storyType", "body" },
                     { "page", 1 },
-                    { "text", "合同总金额￥1280元整，支持32位与64位引擎。" },
+                    { "text", "合同总金额￥1280元整，使用 x64 引擎。" },
                     { "runs", new List<object>() }
                 }
             };
@@ -70,29 +71,14 @@ public static class ArchSmoke
 
     # Copy AddIn + native into temp test folder so LoadLibrary resolves relative to assembly
     Copy-Item -LiteralPath $dllPath -Destination $tmp -Force
-    Copy-Item -Recurse -Force -LiteralPath (Join-Path $BinDir "native") -Destination (Join-Path $tmp "native")
-
-    $archs = @(
-        @{ Name = "x64"; Csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; Platform = "x64"; Native = (Join-Path $tmp "native\x64\enhanced_search_core.dll"); Required = $true },
-        @{ Name = "x86"; Csc = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe";   Platform = "x86"; Native = (Join-Path $tmp "native\x86\enhanced_search_core.dll"); Required = ($RequireX86 -or ![Environment]::Is64BitOperatingSystem) }
-    )
-
-    foreach ($a in $archs) {
-        if ($a.Name -eq 'x64' -and ![Environment]::Is64BitOperatingSystem) {
-            Write-Host '[SKIP] x64 cannot run on 32-bit Windows.'
-            continue
-        }
-        if (-not (Test-Path -LiteralPath $a.Native)) {
-            if ($a.Required) { throw "Missing required $($a.Name) native DLL: $($a.Native)" }
-            Write-Host "[SKIP] $($a.Name) native DLL not present."
-            continue
-        }
-        $exe = Join-Path $tmp "smoke_$($a.Name).exe"
-        & $a.Csc /nologo /codepage:65001 /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'EnhancedSearchAddIn.dll')" $csPath (Join-Path $PSScriptRoot 'adapter-range-smoke.cs') (Join-Path $PSScriptRoot 'isolated-diagnostics.cs')
-        if ($LASTEXITCODE -ne 0) { throw "csc failed for $($a.Name)" }
-        & $exe
-        if ($LASTEXITCODE -ne 0) { throw "Native $($a.Name) FFI smoke test failed ($LASTEXITCODE)" }
-    }
+    $out = [IO.Directory]::CreateDirectory((Join-Path $tmp 'native\x64')).FullName
+    Copy-Item -LiteralPath $native -Destination $out
+    $exe = Join-Path $tmp 'smoke_x64.exe'
+    $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    & $compiler /nologo /codepage:65001 /platform:x64 /out:$exe "/r:$(Join-Path $tmp 'EnhancedSearchAddIn.dll')" $csPath (Join-Path $PSScriptRoot 'adapter-range-smoke.cs') (Join-Path $PSScriptRoot 'isolated-diagnostics.cs')
+    if ($LASTEXITCODE) { throw "csc failed for x64 ($LASTEXITCODE)" }
+    & $exe
+    if ($LASTEXITCODE) { throw "Native x64 FFI smoke test failed ($LASTEXITCODE)" }
 } finally {
     $actual = Get-Item -LiteralPath $tmp -Force
     if ($actual.FullName -ne $created.FullName -or $actual.Name -notmatch '^es_arch_smoke_[0-9a-f]{32}$' -or

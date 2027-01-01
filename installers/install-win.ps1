@@ -1,8 +1,9 @@
-﻿param(
-    [string]$DistDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "dist\win-com")
-)
+﻿[CmdletBinding()]
+param([string]$DistDir)
 
 $ErrorActionPreference = "Stop"
+if (!$DistDir) { $DistDir = Join-Path (Split-Path -Parent $PSScriptRoot) "dist\win-com" }
+. (Join-Path $PSScriptRoot 'windows-x64.ps1')
 
 $dllPath = Join-Path $DistDir "EnhancedSearchAddIn.dll"
 if (-not (Test-Path -LiteralPath $dllPath)) {
@@ -11,12 +12,12 @@ if (-not (Test-Path -LiteralPath $dllPath)) {
 $dllPath = (Resolve-Path -LiteralPath $dllPath).Path
 
 $native64 = Join-Path $DistDir "native\x64\enhanced_search_core.dll"
-$native32 = Join-Path $DistDir "native\x86\enhanced_search_core.dll"
-$hasX64 = Test-Path -LiteralPath $native64
-$hasX86 = Test-Path -LiteralPath $native32
-if (-not $hasX64 -and -not $hasX86) {
-    throw "未找到 Rust 核心原生库 (native\x64 或 native\x86)，请先完整运行 ..\build.ps1"
-}
+Assert-X64Image $dllPath
+Assert-X64Image (Resolve-Path -LiteralPath $native64).ProviderPath
+$hosts = [PluginSetup.WindowsHosts]::new()
+if (!$hosts.AllowWord -and !$hosts.AllowWps) { throw '仅支持 x64 版 Word 或 WPS 文字。未写入注册表。' }
+if (!$hosts.AllowWord) { Write-Warning "跳过不兼容的 Word ($($hosts.Word))。" }
+if (!$hosts.AllowWps) { Write-Warning "跳过不兼容的 WPS 文字 ($($hosts.WPS))。" }
 
 $asm = [System.Reflection.AssemblyName]::GetAssemblyName($dllPath)
 $asmFullName = $asm.FullName
@@ -93,23 +94,10 @@ function Unregister-ComClsidInView($view) {
     }
 }
 
-if (![Environment]::Is64BitOperatingSystem -and !$hasX86) { throw "32-bit Windows requires the x86 search core." }
-$registeredArchs = @()
-if ($hasX64 -and [Environment]::Is64BitOperatingSystem) {
-    Register-ComClassInView ([Microsoft.Win32.RegistryView]::Registry64) $connectGuid $connectProg $connectClass $false
-    Register-ComClassInView ([Microsoft.Win32.RegistryView]::Registry64) $paneGuid    $paneProg    $paneClass    $true
-    $registeredArchs += "64位"
-} else {
-    Unregister-ComClsidInView ([Microsoft.Win32.RegistryView]::Registry64)
-}
-
-if ($hasX86) {
-    Register-ComClassInView ([Microsoft.Win32.RegistryView]::Registry32) $connectGuid $connectProg $connectClass $false
-    Register-ComClassInView ([Microsoft.Win32.RegistryView]::Registry32) $paneGuid    $paneProg    $paneClass    $true
-    $registeredArchs += "32位"
-} else {
-    Unregister-ComClsidInView ([Microsoft.Win32.RegistryView]::Registry32)
-}
+# Remove obsolete classes before registering x64. The two ProgIDs are shared.
+Unregister-ComClsidInView ([Microsoft.Win32.RegistryView]::Registry32)
+Register-ComClassInView ([Microsoft.Win32.RegistryView]::Registry64) $connectGuid $connectProg $connectClass $false
+Register-ComClassInView ([Microsoft.Win32.RegistryView]::Registry64) $paneGuid $paneProg $paneClass $true
 
 # Word and WPS share this add-in entry. Preserve disabled states and all crash records.
 $hkcu = [Microsoft.Win32.Registry]::CurrentUser
@@ -122,10 +110,12 @@ try {
     }
 } finally { $word.Dispose() }
 foreach ($path in 'Software\Kingsoft\Office\WPS\AddinsWL','Software\Kingsoft\Office\6.0\wps\AddinsWL') {
-    $list = $hkcu.CreateSubKey($path)
+    $list = if ($hosts.AllowWps) { $hkcu.CreateSubKey($path) } else { $hkcu.OpenSubKey($path,$true) }
+    if (!$list) { continue }
     try {
-        if ($null -eq $list.GetValue($connectProg)) { $list.SetValue($connectProg, '') }
+        if (!$hosts.AllowWps) { $list.DeleteValue($connectProg, $false) }
+        elseif ($null -eq $list.GetValue($connectProg)) { $list.SetValue($connectProg, '') }
     } finally { $list.Dispose() }
 }
-Write-Host "已为当前用户注册增强搜索（$($registeredArchs -join ' / ')）。重启宿主后检查加载项状态。" -ForegroundColor Green
+Write-Host "已为当前用户注册增强搜索（x64）。重启宿主后检查加载项状态。" -ForegroundColor Green
 Write-Host $dllPath

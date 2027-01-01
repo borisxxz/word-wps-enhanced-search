@@ -29,14 +29,14 @@ jobs:
       - name: Run JS core tests
         run: node --test tests/search-engine.test.js
 
-  windows-universal-build:
-    name: Windows Universal Build (x64 + x86) & Installer Smoke
+  windows-x64-build:
+    name: Windows x64 Build & Installer Smoke
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
@@ -52,9 +52,16 @@ jobs:
           $tmpDir = Join-Path $env:TEMP ("ci_es_install_" + [Guid]::NewGuid().ToString('N'))
           $p1 = Start-Process -FilePath $exe.FullName -ArgumentList "--silent","--dir=`"$tmpDir`"" -WindowStyle Hidden -Wait -PassThru
           if ($p1.ExitCode -ne 0) { throw "Silent install failed: $($p1.ExitCode)" }
-          foreach ($f in @("EnhancedSearchAddIn.dll","native\x64\enhanced_search_core.dll","native\x86\enhanced_search_core.dll","Uninstall.exe")) {
+          foreach ($f in @("EnhancedSearchAddIn.dll","native\x64\enhanced_search_core.dll","Uninstall.exe")) {
             if (-not (Test-Path (Join-Path $tmpDir $f))) { throw "Missing installed file: $f" }
           }
+          if (Test-Path -LiteralPath (Join-Path $tmpDir 'native\x86')) { throw 'Unexpected legacy native payload' }
+          $oldView = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser','Registry32')
+          try {
+            foreach ($id in '1','2') {
+              if ($oldView.OpenSubKey("Software\Classes\CLSID\{A1E45D10-6C2B-4B9E-9A11-5E80D201000$id}")) { throw 'Unexpected 32-bit COM class' }
+            }
+          } finally { $oldView.Dispose() }
           $p2 = Start-Process -FilePath $exe.FullName -ArgumentList "--uninstall","--silent","--dir=`"$tmpDir`"" -WindowStyle Hidden -Wait -PassThru
           if ($p2.ExitCode -ne 0) { throw "Silent uninstall failed: $($p2.ExitCode)" }
           if (Test-Path $tmpDir) { throw "Install directory was not removed on uninstall" }

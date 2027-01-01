@@ -7,7 +7,8 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot 'office-image.ps1')
 $pluginRoot = Split-Path -Parent $PSScriptRoot
 $bin = Join-Path $pluginRoot 'dist\win-com'
-$arch = if ([Environment]::Is64BitProcess) { 'x64' } else { 'x86' }
+$info = Get-OfficeHostImage -HostApp $HostApp
+$arch = $info.Architecture
 $dllPath = Join-Path $bin 'EnhancedSearchAddIn.dll'
 if (!$AdapterOnly) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\CLSID\{A1E45D10-6C2B-4B9E-9A11-5E80D2010001}\InprocServer32')
@@ -23,8 +24,6 @@ if (!$AdapterOnly) {
             throw "Installed file differs from the acceptance kit: $relative"
         }
     }
-    $info = Get-OfficeHostImage -HostApp $HostApp
-    if ($info.Architecture -ne $arch) { throw "Use $($info.Architecture) Windows PowerShell to match $HostApp." }
     Write-Host "PASS registered DLL and $arch native core match this build"
 }
 Initialize-OfficeSmokeWindow
@@ -124,12 +123,13 @@ try {
         if (!$owned -or $app.Visible -or $app.Documents.Count -ne 1) { throw 'New hidden host was not verified.' }
         $alerts = $app.DisplayAlerts
         $actual = [RangeSmokeWindow]::ImagePath($owner)
-        $hostArch = Get-OfficeImageArchitecture -Path $actual
+        $hostArch = [PluginSetup.WindowsArchitecture]::ReadImage($actual)
+        if ($hostArch -ne 'x64') { throw "Unsupported $hostArch host." }
         $version = (Get-Item -LiteralPath $actual).VersionInfo.FileVersion
         Write-Host "[$HostApp $version $hostArch] Isolated process $owner, $arch client"
         $app.DisplayAlerts = 0
         if (!$AdapterOnly) {
-            if ($hostArch -ne $arch -or $actual -ne $info.Path) { throw 'The active server does not match the registered image.' }
+            if ($actual -ne $info.Path) { throw 'The active server does not match the registered image.' }
             $limit = [DateTime]::UtcNow.AddSeconds(8)
             do {
                 $registered = @($app.COMAddIns | Where-Object { $_.ProgId -eq 'EnhancedSearchAddIn.Connect' })

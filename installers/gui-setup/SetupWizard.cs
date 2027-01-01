@@ -6,12 +6,10 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.IO;
-using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace PluginSetup
 {
@@ -80,30 +78,6 @@ namespace PluginSetup
             }
         }
 
-        public static bool DetectWordInstalled()
-        {
-            try
-            {
-                if (Type.GetTypeFromProgID("Word.Application") != null) return true;
-                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Office"))
-                    if (k != null) return true;
-            }
-            catch { }
-            return false;
-        }
-
-        public static bool DetectWpsInstalled()
-        {
-            try
-            {
-                if (Type.GetTypeFromProgID("KWPS.Application") != null) return true;
-                using (var k = Registry.CurrentUser.OpenSubKey(@"Software\Kingsoft\Office"))
-                    if (k != null) return true;
-            }
-            catch { }
-            return false;
-        }
-
         public static List<string> DetectRunningHostApps()
         {
             var running = new List<string>();
@@ -134,6 +108,12 @@ namespace PluginSetup
             var report = onProgress ?? delegate { };
             RunExclusive(() =>
             {
+                var hosts = new WindowsHosts();
+                bool word = registerWord && hosts.AllowWord, wps = registerWps && hosts.AllowWps;
+                if ((!hosts.AllowWord && !hosts.AllowWps) || ((registerWord || registerWps) && !word && !wps))
+                    throw new IOException("需要 x64 版 Word 或 WPS 文字。 / Install x64 Word or WPS Writer first.");
+                if (registerWord && !word) report(4, "Skipping incompatible Word (" + hosts.Word + ").");
+                if (registerWps && !wps) report(4, "Skipping incompatible WPS Writer (" + hosts.WPS + ").");
                 string previous = GetExistingInstallDir();
                 string dir = ResolveDirectory(installDir, previous);
                 report(8, "Checking installation folder: " + dir);
@@ -142,7 +122,7 @@ namespace PluginSetup
                 {
                     var inventory = files.Install(report);
                     report(58, "Registering the per-user COM classes and selected hosts...");
-                    registry.Register(dir, files, inventory, registerWord, registerWps, registerUninstall);
+                    registry.Register(dir, files, inventory, word, wps, registerUninstall);
                     report(94, "Finishing installation...");
                     files.Commit();
                     registry.Commit();
@@ -187,11 +167,11 @@ namespace PluginSetup
     {
         private readonly float _sc;
         private readonly bool _uninstallOnlyMode;
-        private readonly string _archBadge;
         private bool _isZh;
         private int _step; // 0=Welcome, 1=Options, 2=Progress, 3=Finish, 4=UninstallConfirm
         private bool _busy;
         private string _existingDir;
+        private WindowsHosts _hosts;
 
         private readonly Font _fBase, _fBold, _fTitle, _fSub, _fSmall, _fMono;
         private Panel _pnlSidebar, _pnlContent, _pnlFooter;
@@ -237,7 +217,6 @@ namespace PluginSetup
         public SetupWizardForm(bool uninstallMode, string overrideDir)
         {
             _uninstallOnlyMode = uninstallMode;
-            _archBadge = DetectBundledArchLabel();
             _isZh = CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
             _sc = DpiUtil.GetScale();
             _existingDir = InstallerEngine.GetExistingInstallDir();
@@ -289,33 +268,6 @@ namespace PluginSetup
         }
 
         private int S(int v) { return Math.Max(1, (int)Math.Round(v * _sc)); }
-
-        private static string DetectBundledArchLabel()
-        {
-            try
-            {
-                bool has64 = false, has32 = false;
-                using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload.zip"))
-                {
-                    if (s != null)
-                    {
-                        using (var zip = new ZipArchive(s, ZipArchiveMode.Read))
-                        {
-                            foreach (var e in zip.Entries)
-                            {
-                                string n = (e.FullName ?? "").Replace('\\', '/');
-                                if (n.IndexOf("native/x64/", StringComparison.OrdinalIgnoreCase) >= 0) has64 = true;
-                                if (n.IndexOf("native/x86/", StringComparison.OrdinalIgnoreCase) >= 0) has32 = true;
-                            }
-                        }
-                    }
-                }
-                if (has64 && has32) return "x64 / x86";
-                if (has32) return "x86";
-            }
-            catch { }
-            return "x64";
-        }
 
         private Button MakeBtn(string text, bool primary, bool danger = false)
         {
@@ -439,7 +391,7 @@ namespace PluginSetup
                 TextRenderer.DrawText(g, title, fSideTitle, new Rectangle(S(20), S(102), r.Width - S(28), S(32)), Color.White,
                     TextFormatFlags.Left | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
             }
-            TextRenderer.DrawText(g, "v" + SetupConfig.Version + "  ·  " + _archBadge, _fSmall, new Rectangle(S(20), S(136), r.Width - S(28), S(20)),
+            TextRenderer.DrawText(g, "v" + SetupConfig.Version + "  ·  x64", _fSmall, new Rectangle(S(20), S(136), r.Width - S(28), S(20)),
                 Color.FromArgb(219, 234, 254), TextFormatFlags.Left | TextFormatFlags.NoPrefix);
 
             // Step list
@@ -501,7 +453,7 @@ namespace PluginSetup
                 FlatStyle = FlatStyle.Flat, BackColor = Color.White, ForeColor = ColMuted, Font = _fSmall, Cursor = Cursors.Hand, UseMnemonic = false
             };
             _btnRefreshEnv.FlatAppearance.BorderColor = ColBorder;
-            _btnRefreshEnv.Click += (s, e) => RefreshEnvironmentStatus();
+            _btnRefreshEnv.Click += (s, e) => { RefreshEnvironmentStatus(); UpdateFooterButtons(); };
             envBox.Controls.Add(_lblEnvWord);
             envBox.Controls.Add(_lblEnvWps);
             envBox.Controls.Add(_btnRefreshEnv);
@@ -651,21 +603,37 @@ namespace PluginSetup
             return p;
         }
 
+        private void ShowHost(Label label, CheckBox option, string name, string arch, bool allowed)
+        {
+            option.Enabled = allowed;
+            if (!allowed) option.Checked = false;
+            label.ForeColor = arch == "x64" ? ColOk : (arch == null ? ColMuted : ColWarnText);
+            if (arch == null)
+                label.Text = (_isZh ? "○ 未检测到 " : "○ Not found: ") + name +
+                    (!allowed ? "" : (_isZh ? "（可预注册 x64 版）" : " (can pre-register x64)"));
+            else if (arch == "x64")
+                label.Text = "✓ " + name + " (x64)";
+            else
+            {
+                string detected = arch == "x86" ? (_isZh ? "32 位" : "32-bit") : arch;
+                label.Text = name + " (" + detected + (_isZh ? ")，请安装 x64 版" : "). Install the x64 edition.");
+                option.Text = name + " (" + detected + (_isZh ? ")，仅支持 x64 版" : ") — x64 required");
+            }
+        }
+
+        private void LocalizeHosts()
+        {
+            _chkWord.Text = _isZh ? "在 Microsoft Word 中注册 COM 加载项" : "Register the Microsoft Word COM add-in";
+            _chkWps.Text = _isZh ? "在 WPS 文字中加载（需共用 Word 注册项并加入 AddinsWL）" : "Enable WPS Writer using the Word entry and AddinsWL";
+            ShowHost(_lblEnvWord, _chkWord, "Microsoft Word", _hosts.Word, _hosts.AllowWord);
+            ShowHost(_lblEnvWps, _chkWps, "WPS " + (_isZh ? "文字" : "Writer"), _hosts.WPS, _hosts.AllowWps);
+        }
+
         private void RefreshEnvironmentStatus()
         {
-            bool hasWord = InstallerEngine.DetectWordInstalled();
-            bool hasWps = InstallerEngine.DetectWpsInstalled();
+            _hosts = new WindowsHosts();
+            LocalizeHosts();
             var running = InstallerEngine.DetectRunningHostApps();
-
-            _lblEnvWord.ForeColor = hasWord ? ColOk : ColMuted;
-            _lblEnvWord.Text = hasWord
-                ? (_isZh ? "✓ 已检测到 Microsoft Word" : "✓ Microsoft Word detected")
-                : (_isZh ? "○ 未检测到 Microsoft Word（仍可预注册）" : "○ Microsoft Word not detected");
-
-            _lblEnvWps.ForeColor = hasWps ? ColOk : ColMuted;
-            _lblEnvWps.Text = hasWps
-                ? (_isZh ? "✓ 已检测到 WPS Office" : "✓ WPS Office detected")
-                : (_isZh ? "○ 未检测到 WPS Office（仍可预注册）" : "○ WPS Office not detected");
 
             _pnlRunWarn.Visible = running.Count > 0;
             if (running.Count > 0)
@@ -682,9 +650,9 @@ namespace PluginSetup
             if (hasExisting)
             {
                 _pnlExisting.Top = running.Count > 0 ? (_pnlRunWarn.Bottom + S(8)) : _pnlRunWarn.Top;
-                _lblExistingNote.Text = _isZh
-                    ? "检测到本机已安装此插件：点击下一步可直接覆盖升级"
-                    : "Already installed: click Next to upgrade in place";
+                _lblExistingNote.Text = !_hosts.AllowWord && !_hosts.AllowWps
+                    ? (_isZh ? "已安装此插件。请先升级宿主，或在此卸载插件。" : "Upgrade Office to x64 or uninstall the add-in here.")
+                    : (_isZh ? "已安装此插件，点击下一步可在原目录升级。" : "Already installed. Click Next to upgrade in place.");
             }
         }
 
@@ -732,7 +700,7 @@ namespace PluginSetup
             _btnLang.Text = _isZh ? "EN" : "中文";
 
             _lblWTitle.Text = _isZh ? ("欢迎安装 " + SetupConfig.ShortTitleZh) : ("Install " + SetupConfig.ShortTitleEn);
-            _lblWSub.Text = _isZh ? "适用于 Microsoft Word 与 WPS 文字的高性能本地插件" : "Fast, native local add-in for Microsoft Word & WPS Office";
+            _lblWSub.Text = _isZh ? "仅支持 64 位（x64）Microsoft Word 和 WPS 文字" : "Requires 64-bit (x64) Microsoft Word or WPS Writer";
             string[] hls = _isZh ? SetupConfig.HighlightsZh : SetupConfig.HighlightsEn;
             for (int i = 0; i < _highlightLabels.Count && i < hls.Length; i++) _highlightLabels[i].Text = hls[i];
             _btnRefreshEnv.Text = _isZh ? "重新检测" : "Refresh";
@@ -741,8 +709,6 @@ namespace PluginSetup
             _lblOptTitle.Text = _isZh ? "选择安装位置与宿主集成" : "Install Location & Host Integration";
             _lblDirLbl.Text = _isZh ? "目标文件夹（免管理员权限，写入当前用户目录）：" : "Destination Folder (Per-user, no admin required):";
             _btnBrowse.Text = _isZh ? "浏览..." : "Browse...";
-            _chkWord.Text = _isZh ? "在 Microsoft Word 中注册 COM 加载项" : "Register the Microsoft Word COM add-in";
-            _chkWps.Text = _isZh ? "在 WPS 文字中加载（需共用 Word 注册项并加入 AddinsWL）" : "Enable WPS Writer using the Word entry and AddinsWL";
             _chkAppsEntry.Text = _isZh ? "在 Windows「已安装的应用」中显示卸载入口" : "Show the uninstaller in Windows Settings";
             _lblSpaceNote.Text = _isZh
                 ? "升级保留您的收藏、清洗方案和自动加载设置。更换安装目录前，请先卸载旧版。"
@@ -757,7 +723,8 @@ namespace PluginSetup
                 : "Also delete settings, favorites, profiles, search history and plug-in logs";
 
             _btnOpenFolder.Text = _isZh ? "打开安装目录" : "Open Folder";
-            if (_step == 0) RefreshEnvironmentStatus();
+            if (!_uninstallOnlyMode && _step == 0) RefreshEnvironmentStatus();
+            else if (_step == 1) LocalizeHosts();
             UpdateFooterButtons();
         }
 
@@ -806,7 +773,7 @@ namespace PluginSetup
             _btnCancel.Enabled = !_busy;
             _btnCancel.Text = _isZh ? "取消" : "Cancel";
 
-            _btnNext.Enabled = !_busy;
+            _btnNext.Enabled = !_busy && (_step > 1 || _chkWord.Enabled || _chkWps.Enabled);
             if (_step == 0)
             {
                 _btnNext.Text = _isZh ? "下一步 >" : "Next >";
@@ -837,6 +804,11 @@ namespace PluginSetup
                 _btnNext.Text = _isZh ? "确认卸载" : "Uninstall";
                 _btnNext.BackColor = ColDanger;
                 _btnNext.FlatAppearance.BorderColor = ColDanger;
+            }
+            if (!_btnNext.Enabled)
+            {
+                _btnNext.BackColor = ColBorder;
+                _btnNext.FlatAppearance.BorderColor = ColBorder;
             }
             LayoutFooterButtons();
         }

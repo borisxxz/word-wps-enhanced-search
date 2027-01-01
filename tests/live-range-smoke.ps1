@@ -3,19 +3,13 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("Word", "WPS")]
     [string]$HostApp,
-    [ValidateSet('x86','x64')][string]$ExpectedHostArchitecture,
     [string]$BinDir
 )
 
 # Windows PowerShell 5.1, STA. No add-in registration, existing document or desktop keystrokes.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'office-image.ps1')
-if ($ExpectedHostArchitecture) {
-    $image = Get-OfficeHostImage -HostApp $HostApp
-    if ($image.Architecture -ne $ExpectedHostArchitecture) {
-        throw "Expected $ExpectedHostArchitecture $HostApp, found $($image.Architecture). No host started."
-    }
-}
+$image = Get-OfficeHostImage -HostApp $HostApp
 if (!$BinDir) { $BinDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\win-com' }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -LiteralPath (Join-Path $PSScriptRoot 'isolated-input.cs') -ReferencedAssemblies System.Windows.Forms,System.Drawing
@@ -429,10 +423,8 @@ try {
     Assert-RangeCheck $owned 'Could not verify a new host window.'
     $alerts = $app.DisplayAlerts
     $activeImage = [RangeSmokeWindow]::ImagePath($owner)
-    $hostArch = Get-OfficeImageArchitecture -Path $activeImage
-    if ($ExpectedHostArchitecture) {
-        Assert-RangeCheck ($ExpectedHostArchitecture -eq $hostArch) 'The active server differs from the requested architecture.'
-    }
+    $hostArch = [PluginSetup.WindowsArchitecture]::ReadImage($activeImage)
+    Assert-RangeCheck ($hostArch -eq $image.Architecture) 'The active server is not x64.'
     $hostBuild = (Get-Item -LiteralPath $activeImage).VersionInfo.FileVersion
     [IsolatedDiagnostics]::Redirect([EnhancedSearchAddIn.WordSearchAdapter].Assembly, $dir)
     $app.DisplayAlerts = 0

@@ -27,14 +27,14 @@ try {
     if ($RustToolchain) { $env:RUSTUP_TOOLCHAIN = $RustToolchain }
     $env:CARGO_ENCODED_RUSTFLAGS = $null
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
-    & $desktop -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'build.ps1') -RequireX86
-    if ($LASTEXITCODE) { throw 'Universal core build failed.' }
+    & $desktop -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'build.ps1')
+    if ($LASTEXITCODE) { throw 'Windows x64 build failed.' }
 } finally {
     $env:RUSTFLAGS = $flags
     $env:CARGO_ENCODED_RUSTFLAGS = $encoded
     $env:RUSTUP_TOOLCHAIN = $previousToolchain
 }
-& (Join-Path $root 'tests\native-arch-smoke.ps1') -RequireX86
+& (Join-Path $root 'tests\native-arch-smoke.ps1')
 & (Join-Path $root 'installers\gui-setup\build-installer.ps1') -Version $Version -SkipCoreBuild
 
 function Write-AssetChecksums {

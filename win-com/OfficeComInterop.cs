@@ -132,14 +132,12 @@ namespace EnhancedSearchAddIn
             lock (InitLock)
             {
                 if (_initialized) return;
-                string arch = IntPtr.Size == 8 ? "x64" : "x86";
-                string rustDll = Path.Combine(AssemblyDir, "native", arch, "enhanced_search_core.dll");
-                string candidate = File.Exists(rustDll) ? rustDll : Path.Combine(AssemblyDir, "enhanced_search_core.dll");
+                if (!Environment.Is64BitProcess)
+                    throw new PlatformNotSupportedException("需要 x64 版 Word 或 WPS 文字。");
+                string candidate = Path.Combine(AssemblyDir, "native", "x64", "enhanced_search_core.dll");
                 if (!File.Exists(candidate))
                 {
-                    string hint = arch == "x86"
-                        ? "当前 Office/WPS 为 32 位，缺少 native\\x86\\enhanced_search_core.dll。请使用 64 位 Office/WPS 或编译 32 位 Rust 核心。"
-                        : "缺少 64 位核心文件：" + rustDll;
+                    string hint = "缺少 x64 核心文件：" + candidate;
                     DiagLog.Error("NativeBootstrap", hint);
                     throw new DllNotFoundException(hint);
                 }
@@ -148,11 +146,11 @@ namespace EnhancedSearchAddIn
                 if (h == IntPtr.Zero)
                 {
                     int err = Marshal.GetLastWin32Error();
-                    string msg = string.Format("Failed to load {0} (Win32 error {1}, arch={2})", candidate, err, arch);
+                    string msg = string.Format("Failed to load {0} (Win32 error {1}, arch=x64)", candidate, err);
                     DiagLog.Error("NativeBootstrap", msg);
                     throw new InvalidOperationException(msg);
                 }
-                DiagLog.Info("NativeBootstrap", "Loaded " + candidate + " (" + arch + ")");
+                DiagLog.Info("NativeBootstrap", "Loaded " + candidate + " (x64)");
                 _initialized = true;
             }
         }

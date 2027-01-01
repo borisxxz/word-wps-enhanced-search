@@ -16,8 +16,8 @@ namespace PluginSetup
         private static readonly string[] WpsLists = {
             @"Software\Kingsoft\Office\WPS\AddinsWL", @"Software\Kingsoft\Office\6.0\wps\AddinsWL"
         };
-        private static readonly RegistryView[] Views = Environment.Is64BitOperatingSystem
-            ? new[] { RegistryView.Registry64, RegistryView.Registry32 } : new[] { RegistryView.Registry32 };
+        // Probe both views to recover old locations. Only Registry64 gets in-process classes.
+        private static readonly RegistryView[] Views = { RegistryView.Registry64, RegistryView.Registry32 };
         private readonly Stack<Action> undo = new Stack<Action>();
 
         private static object Read(string path, string name)
@@ -219,10 +219,11 @@ namespace PluginSetup
         internal void Register(string dir, SetupFiles files, string[] inventory, bool word, bool wps, bool apps)
         {
             string dll = Path.Combine(dir, SetupConfig.ManagedDllName);
-            if (!Environment.Is64BitOperatingSystem && !files.Has(SetupFiles.X86))
-                throw new IOException("32-bit Windows requires the x86 search core.");
-            foreach (var view in Views)
-                UpdateCom(view, files.Has(view == RegistryView.Registry64 ? SetupFiles.X64 : SetupFiles.X86), dll);
+            if (!files.Has(SetupFiles.X64) || !Environment.Is64BitProcess)
+                throw new IOException("The Windows add-in requires x64.");
+            // Retire legacy CLSIDs first. ProgIDs can be shared between registry views.
+            UpdateCom(RegistryView.Registry32, false, dll);
+            UpdateCom(RegistryView.Registry64, true, dll);
 
             Track(WordKey);
             if (word || wps) // WPS also discovers the shared Word COM add-in key.

@@ -2,24 +2,24 @@
 #Requires -PSEdition Desktop
 [CmdletBinding()]
 param(
-    [ValidateSet('Inventory','Displays','WordScreens','Offline','Layout','Word32','WPS32','Installer','Wizard','InstalledWord','InstalledWPS')][string]$Check = 'Offline',
+    [ValidateSet('Inventory','Displays','WordScreens','Offline','Layout','Word64','WPS64','Installer','Wizard','InstalledWord','InstalledWPS')][string]$Check = 'Offline',
     [switch]$AllowTemporaryWpsEntry,
     [switch]$CrossScreen,
     [switch]$RequireMixedDpi
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if ($AllowTemporaryWpsEntry -and $Check -ne 'WPS32') { throw 'Only WPS32 accepts -AllowTemporaryWpsEntry.' }
-if ($CrossScreen -and $Check -ne 'Word32') { throw 'Only Word32 accepts -CrossScreen.' }
+if ($AllowTemporaryWpsEntry -and $Check -ne 'WPS64') { throw 'Only WPS64 accepts -AllowTemporaryWpsEntry.' }
+if ($CrossScreen -and $Check -ne 'Word64') { throw 'Only Word64 accepts -CrossScreen.' }
 
 if ($RequireMixedDpi -and $Check -notin 'Displays','WordScreens') {
     throw 'Use -RequireMixedDpi with Displays or WordScreens.'
 }
 
 function Invoke-DesktopCheck {
-    param([string]$File, [string[]]$Options, [string]$Shell = (Join-Path $PSHOME 'powershell.exe'))
+    param([string]$File, [string[]]$Options)
     $script = Join-Path $PSScriptRoot $File
-    & $Shell -NoProfile -STA -ExecutionPolicy Bypass -File $script @Options
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -STA -ExecutionPolicy Bypass -File $script @Options
     if ($LASTEXITCODE) { throw "$File failed with code $LASTEXITCODE." }
 }
 
@@ -47,7 +47,7 @@ if (Test-Path -LiteralPath $manifest) {
 
 . (Join-Path $PSScriptRoot 'office-image.ps1')
 if ($Check -eq 'Inventory') {
-    Write-Host "Windows PowerShell client $([IntPtr]::Size * 8)-bit. Registry view only, no activation."
+    Write-Host "Windows PowerShell client $([IntPtr]::Size * 8)-bit. Checking host registrations and files without activation."
     foreach ($app in 'Word','WPS') {
         try {
             $info = Get-OfficeHostImage -HostApp $app
@@ -63,12 +63,7 @@ if ($Check -in 'Displays','WordScreens') {
         Invoke-DesktopCheck 'display-smoke.ps1' $options
         return
     }
-    $word = Get-OfficeHostImage -HostApp Word
-    $folder = if ($word.Architecture -eq 'x86' -and [Environment]::Is64BitOperatingSystem) { 'SysWOW64' }
-        elseif ($word.Architecture -eq 'x64' -and ![Environment]::Is64BitProcess) { 'Sysnative' }
-        else { 'System32' }
-    $shell = Join-Path $env:SystemRoot "$folder\WindowsPowerShell\v1.0\powershell.exe"
-    Invoke-DesktopCheck 'live-word-pane.ps1' (@('-TraceStartup','-CrossScreen') + $options) $shell
+    Invoke-DesktopCheck 'live-word-pane.ps1' (@('-TraceStartup','-CrossScreen') + $options)
     return
 }
 if ($Check -eq 'Layout') {
@@ -91,30 +86,20 @@ if ($Check -in 'InstalledWord','InstalledWPS') {
     return
 }
 if ($Check -eq 'Offline') {
-    Invoke-DesktopCheck 'native-arch-smoke.ps1' @('-RequireX86')
+    Invoke-DesktopCheck 'native-arch-smoke.ps1'
     Invoke-DesktopCheck 'pane-scale-matrix.ps1' @('-Theme','Dark','-ScalePercent','200')
     Write-Host 'PASS local native checks. No Office process started.'
     return
 }
 
-# Check the host from a fresh 32-bit registry view, then verify the actual range process too.
 $extra = @()
 if ($AllowTemporaryWpsEntry) { $extra += '-AllowTemporaryWpsEntry' }
 if ($CrossScreen) { $extra += '-CrossScreen' }
-if ([Environment]::Is64BitProcess) {
-    $shell = Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
-    & $shell -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -Check $Check @extra
-    if ($LASTEXITCODE) { throw "$Check failed or the required host is unavailable." }
-    return
-}
-$app = if ($Check -eq 'Word32') { 'Word' } else { 'WPS' }
+$app = if ($Check -eq 'Word64') { 'Word' } else { 'WPS' }
 $info = Get-OfficeHostImage -HostApp $app
-if ($info.Architecture -ne 'x86') {
-    throw "$Check requires x86 $app. Found $($info.Architecture) $($info.Version). No host started."
+if ($Check -eq 'WPS64' -and !$AllowTemporaryWpsEntry) {
+    throw 'WPS64 pane testing needs explicit permission for one temporary AddinsWL value. See ACCEPTANCE.md.'
 }
-if ($Check -eq 'WPS32' -and !$AllowTemporaryWpsEntry) {
-    throw 'WPS32 pane testing needs explicit permission for one temporary AddinsWL value. See ACCEPTANCE.md.'
-}
-Invoke-DesktopCheck 'live-range-smoke.ps1' @('-HostApp',$app,'-ExpectedHostArchitecture','x86')
+Invoke-DesktopCheck 'live-range-smoke.ps1' @('-HostApp',$app)
 Invoke-DesktopCheck 'live-office-pane.ps1' (@('-HostApp',$app,'-TraceStartup') + $extra)
-Write-Host "PASS $Check ranges and docked pane in a 32-bit host"
+Write-Host "PASS $Check ranges and docked pane in x64 $app $($info.Version)"

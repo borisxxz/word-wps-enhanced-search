@@ -103,6 +103,39 @@ internal static class InstallerWizard
 
     private static void WalkThrough(Assembly setup, string dir, Action checkInstall, Action checkRemoval)
     {
+        string root = AppDomain.CurrentDomain.BaseDirectory;
+        InstallerSandbox.HostImages(root, false, false);
+        using (Form blocked = Create(setup, dir))
+        {
+            RequireStep(blocked, 0);
+            if (!Field<bool>(blocked, "_isZh")) Click(blocked, "_btnLang");
+            foreach (string language in new[] { "zh", "en" })
+            {
+                if (language == "en") Click(blocked, "_btnLang");
+                if (Field<Button>(blocked, "_btnNext").Enabled ||
+                    !Field<Label>(blocked, "_lblEnvWord").Text.Contains(language == "zh" ? "32 位" : "32-bit") ||
+                    !Field<Label>(blocked, "_lblEnvWps").Text.Contains(language == "zh" ? "32 位" : "32-bit"))
+                    throw new InvalidOperationException("Incompatible hosts did not block the wizard.");
+                Capture(blocked, "unsupported-" + language);
+            }
+        }
+        InstallerSandbox.HostImages(root, true, false);
+        using (Form mixed = Create(setup, dir))
+        {
+            if (!Field<bool>(mixed, "_isZh")) Click(mixed, "_btnLang");
+            Click(mixed, "_btnNext");
+            RequireStep(mixed, 1);
+            var word = Field<CheckBox>(mixed, "_chkWord");
+            var wps = Field<CheckBox>(mixed, "_chkWps");
+            if (!word.Enabled || !word.Checked || wps.Enabled || wps.Checked || !wps.Text.Contains("32 位"))
+                throw new InvalidOperationException("Unexpected mixed host choices.");
+            CapturePath(mixed, "mixed-zh", Field<TextBox>(mixed, "_txtInstallDir"), dir);
+            Click(mixed, "_btnLang");
+            if (!wps.Text.Contains("32-bit") || wps.Enabled || wps.Checked)
+                throw new InvalidOperationException("Language switch lost the unsupported host status.");
+        }
+        Console.WriteLine("PASS incompatible and mixed Office architectures in the wizard");
+        InstallerSandbox.HostImages(root, true, true);
         using (Form form = Create(setup, dir))
         {
             RequireStep(form, 0);
@@ -140,8 +173,15 @@ internal static class InstallerWizard
                 throw new InvalidOperationException("Lost install location or host choice.");
             if (!Field<bool>(form, "_isZh")) Click(form, "_btnLang");
             Capture(form, "installed-zh");
+            InstallerSandbox.HostImages(root, false, false);
+            Click(form, "_btnRefreshEnv");
+            if (Field<Button>(form, "_btnNext").Enabled || !Field<Button>(form, "_btnGotoUninstall").Visible)
+                throw new InvalidOperationException("Only removal should be available with incompatible hosts.");
+            Capture(form, "unsupported-installed-zh");
             Click(form, "_btnGotoUninstall");
             RequireStep(form, 4);
+            if (!Field<Button>(form, "_btnNext").Enabled)
+                throw new InvalidOperationException("An incompatible host prevented removal.");
             if (Field<CheckBox>(form, "_chkPurgeData").Checked) throw new InvalidOperationException("Purge must be opt-in.");
             var path = Field<Label>(form, "_lblUnPath");
             CapturePath(form, "uninstall-zh", path, dir);

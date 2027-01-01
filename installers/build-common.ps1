@@ -1,4 +1,5 @@
 # Shared inputs for local builds, the installer and release packaging.
+. (Join-Path $PSScriptRoot 'windows-x64.ps1')
 function Resolve-EnhancedSearchBuildPath {
     param([Parameter(Mandatory)][string]$Path)
     # PowerShell 5.1 can fall back to $PSHOME when the working directory contains
@@ -20,6 +21,7 @@ function Get-EnhancedSearchVersion {
 
 function Assert-EnhancedSearchVersion {
     param([string]$Path, [string]$Version)
+    Assert-X64Image $Path
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
     if ($info.ProductVersion -cne $Version -or $info.FileVersion -cne "$Version.0" -or
         [Reflection.AssemblyName]::GetAssemblyName($Path).Version.ToString() -cne "$Version.0") {
@@ -95,6 +97,8 @@ function Get-VerifiedWpsFiles {
     'installers/wps-files.txt'
     'installers/wps-profile.py'
     'installers/install-wps-js.ps1'
+    'installers/windows-x64.ps1'
+    'installers/WindowsArchitecture.cs'
     foreach ($name in Get-WpsPackageFiles) {
         $relative = "$folder/$name"
         $path = Join-Path $root $relative

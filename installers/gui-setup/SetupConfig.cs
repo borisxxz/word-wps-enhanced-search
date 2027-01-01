@@ -45,14 +45,14 @@ namespace PluginSetup
             "• 用正则、布尔、模糊或格式条件查找内容",
             "• 替换时保留格式，批量清洗前可预览命中",
             "• 查阅正则示例，选择高亮颜色或导出结果",
-            "• 在 32 位和 64 位 Word、WPS 文字中本地运行"
+            "• 在本机处理文档，无需登录或联网"
         };
 
         public static readonly string[] HighlightsEn = {
             "• Search by regex, Boolean rules, fuzzy text or formatting",
             "• Preview batch edits and keep formatting during replacements",
             "• Look up regex examples, highlight matches or export results",
-            "• Runs locally in 32-bit and 64-bit Word and WPS Writer"
+            "• Work offline without signing in"
         };
 
         public static void DrawBrandEmblem(Graphics g, float x, float y, float size)

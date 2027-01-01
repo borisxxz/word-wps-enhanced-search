@@ -464,13 +464,13 @@ internal static partial class OfficePaneSmoke
             Require((string)doc.Content.Text == sample + "\r", "Navigation or highlighting changed the document text.");
         }
 
-        public void Highlight()
+        public void Highlight(string stage)
         {
             Key(highlight, 32, 57); // Space
             // The color can change before the adapter restores screen updates and returns to the pane.
-            WaitFor(() => HasStatus(last == 0 ? "临时高亮 1 处" : "临时高亮 2 处"), "Highlight command did not finish.");
+            WaitFor(() => HasStatus(last == 0 ? "临时高亮 1 处" : "临时高亮 2 处"), "Missing highlight confirmation: " + stage);
             WaitFor(() => Color == 7 && (last == 0 || (int)doc.Range(last, last + 2).HighlightColorIndex == 7),
-                "Expected all matches to be yellow.");
+                "Expected all matches to be yellow: " + stage);
         }
 
         void Clear(AutomationElement el)
@@ -485,11 +485,11 @@ internal static partial class OfficePaneSmoke
 
         public void TestKeys()
         {
-            Highlight();
+            Highlight("before Esc in query");
             Clear(query);
-            Highlight();
+            Highlight("before Esc in results");
             Clear(list);
-            Highlight();
+            Highlight("before Esc in dropdown");
             var h = MoveFocus(mode);
             SendMessage(h, 0x14f, (IntPtr)1, IntPtr.Zero); // CB_SHOWDROPDOWN
             Require(SendMessage(h, 0x157, IntPtr.Zero, IntPtr.Zero) != IntPtr.Zero, "Color check needs an open dropdown.");
@@ -521,7 +521,7 @@ internal static partial class OfficePaneSmoke
             Require((bool)addon.Connect, "The host declined to load the test add-in.");
             var a = new Pane(first, pid, wps, true);
             a.TestKeys();
-            a.Highlight();
+            a.Highlight("before opening another document");
 
             second = app.Documents.Add();
             var h = new IntPtr((int)second.ActiveWindow.Hwnd);
@@ -530,7 +530,7 @@ internal static partial class OfficePaneSmoke
             if (wps) a.CheckSharedPane((object)second, h);
             var b = new Pane((object)second, pid, wps, false);
             Require(wps == (a.Query == b.Query), wps ? "Duplicate WPS pane." : "Expected separate Word panes.");
-            b.Highlight();
+            b.Highlight("in second document");
             b.ClearFromQuery();
             Require(a.Color == 7, "Clearing the second document changed the first.");
             doc.Activate();
@@ -546,7 +546,7 @@ internal static partial class OfficePaneSmoke
                 WaitFor(() => (int)app.ActiveWindow.Hwnd == h.ToInt32(), "Could not reactivate document B.");
                 doc.Close(0);
                 first = null;
-                b.Highlight();
+                b.Highlight("after closing the first tab");
                 b.ClearFromQuery();
                 b.CheckText();
                 Console.WriteLine("PASS WPS reused one docked pane, still usable after closing its first tab");

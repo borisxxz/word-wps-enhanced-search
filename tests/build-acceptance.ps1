@@ -12,7 +12,6 @@ Assert-EnhancedSearchVersion (Join-Path $root 'dist\win-com\EnhancedSearchAddIn.
 $files = @(
     'LICENSE', 'ACCEPTANCE.md', 'WPS-JS.md',
     'dist/win-com/EnhancedSearchAddIn.dll',
-    'dist/win-com/native/x86/enhanced_search_core.dll',
     'dist/win-com/native/x64/enhanced_search_core.dll',
     'tests/run-acceptance.ps1', 'tests/office-image.ps1', 'tests/native-arch-smoke.ps1',
     'tests/adapter-range-smoke.cs', 'tests/isolated-diagnostics.cs', 'tests/live-range-smoke.ps1', 'tests/live-office-pane.ps1',
@@ -27,7 +26,11 @@ $files = @(
     'tests/wps-profile-smoke.py', 'tests/live-wps-jsapi.js',
     'installers/install-win.ps1', 'installers/uninstall-win.ps1'
 )
-foreach ($file in ($files -like '*.dll')) { Assert-PortableBinary (Join-Path $root $file) }
+foreach ($file in ($files -like '*.dll')) {
+    $binary = Join-Path $root $file
+    Assert-X64Image $binary
+    Assert-PortableBinary $binary
+}
 $files += @(Get-VerifiedWpsFiles)
 if ($SetupPath) {
     $setup = Get-Item -LiteralPath (Resolve-EnhancedSearchBuildPath $SetupPath)

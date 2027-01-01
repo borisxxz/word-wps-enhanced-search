@@ -35,7 +35,6 @@ if ($CrossScreen) {
 $image = Get-OfficeHostImage -HostApp $HostApp
 $hostExe = $image.Path
 $arch = $image.Architecture
-if (($arch -eq 'x64') -ne [Environment]::Is64BitProcess) { throw "Run $arch Windows PowerShell to match $HostApp." }
 $native = Join-Path $root "dist\win-com\native\$arch\enhanced_search_core.dll"
 if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw "Build the $arch native core before this test." }
 
@@ -95,7 +94,7 @@ try {
     $dll = Join-Path $dir $(if ($HostApp -eq 'Layout') { 'EnhancedSearchAddIn.dll' } else { "$name.dll" })
     $defines = @()
     if ($TraceStartup) { $defines += '/define:PANE_TIMING' }
-    & (Join-Path $framework 'csc.exe') /nologo /target:library /platform:anycpu /optimize+ @defines "/out:$dll" `
+    & (Join-Path $framework 'csc.exe') /nologo /target:library /platform:x64 /optimize+ @defines "/out:$dll" `
         /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
         /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll @sources
     if ($LASTEXITCODE) { throw "Could not compile the private $HostApp test copy." }
@@ -130,8 +129,15 @@ try {
     }
     $target = if ($HostApp -eq 'WPS') { 'WpsWithTemporaryEntry' } else { 'Word' }
     & $driver $target $hostExe $dll $connect $pane
-    if ($LASTEXITCODE) { throw "$HostApp pane test failed." }
+    $driverExit = $LASTEXITCODE
     $log = Join-Path $dir 'WordEnhancedSearch\logs\addin.log'
+    # A private desktop can still receive a modifier with an arrow. A modified
+    # shortcut does not exercise the expected navigation path. Never resend keys.
+    if ($TraceStartup -and (Test-Path -LiteralPath $log) -and
+        (Select-String -LiteralPath $log -Pattern '\[PaneStartup\] result arrow=(Up|Down), (Control|Shift|Alt)\b' -Quiet)) {
+        throw "Expected plain arrow keys. The host reported a modifier in the pane trace (worker exit $driverExit)."
+    }
+    if ($driverExit) { throw "$HostApp pane test failed." }
     if (Select-String -LiteralPath $log -Pattern '\[ERROR\]|SelectMatch failed|CreateCTP failed' -Quiet) {
         throw 'The private plug-in logged an error, a failed selection or a fallback window.'
     }

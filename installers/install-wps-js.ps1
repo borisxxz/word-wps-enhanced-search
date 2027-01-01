@@ -1,5 +1,11 @@
 ﻿param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
+# Keep removal available after a host change. Never start WPS to detect its bitness.
+if (!$Uninstall) {
+    . (Join-Path $PSScriptRoot 'windows-x64.ps1')
+    $wpsArch = [PluginSetup.WindowsArchitecture]::HostArchitecture('WPS')
+    if ($wpsArch -and $wpsArch -ne 'x64') { throw "仅支持 x64 版 WPS 文字。检测结果为 $wpsArch，未更改插件配置。" }
+}
 $pluginName = 'EnhancedSearch'
 $pluginVer = '1.0.0'
 $folder = "$($pluginName)_$pluginVer"

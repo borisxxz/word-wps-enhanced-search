@@ -41,7 +41,7 @@ namespace EnhancedSearchAddIn
                 DiagLog.Error("Connect", "NativeBootstrap failed during OnConnection", ex);
             }
             _adapter = new WordSearchAdapter(Application);
-            DiagLog.Info("Connect", "EnhancedSearchAddIn connected (arch=" + (IntPtr.Size == 8 ? "x64" : "x86") + ")");
+            DiagLog.Info("Connect", "EnhancedSearchAddIn connected (arch=x64)");
         }
 
         public void OnDisconnection(ext_DisconnectMode RemoveMode, ref Array custom)

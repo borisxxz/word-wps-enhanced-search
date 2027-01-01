@@ -141,7 +141,7 @@ internal static class InstallerActivation
                 Marshal.ReleaseComObject(icon);
             }
             Require(pane is SearchPaneControl && ((SearchPaneControl)pane).Controls.Count > 0, "Pane has no controls.");
-            string arch = IntPtr.Size == 8 ? "x64" : "x86";
+            const string arch = "x64";
             string file = "enhanced_search_core.dll";
             var module = GetModuleHandle(file);
             var actual = new StringBuilder(1024);

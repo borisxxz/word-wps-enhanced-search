@@ -13,9 +13,11 @@ $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'installer-sandbox.cs'
 Add-Type -TypeDefinition ($source + @'
 public static class RegistrationWorker {
     public static void Run(Action test) { InstallerSandbox.Run(test); }
+    public static void Hosts(string root, bool word64, bool wps64) { InstallerSandbox.HostImages(root, word64, wps64); }
 }
 '@)
 $testRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $testRoot 'installers\windows-x64.ps1')
 $install = Join-Path $testRoot 'installers\install-win.ps1'
 $remove = Join-Path $testRoot 'installers\uninstall-win.ps1'
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -34,7 +36,7 @@ try {
     foreach ($path in ($purge + $keep)) { [IO.File]::WriteAllText($path,'sample') }
 
     $binary = Join-Path $dir ('COM ' + [char]0x4e2d + [char]0x6587 + ' #1 100% %20')
-    foreach ($namePart in 'EnhancedSearchAddIn.dll','native\x86\enhanced_search_core.dll','native\x64\enhanced_search_core.dll') {
+    foreach ($namePart in 'EnhancedSearchAddIn.dll','native\x64\enhanced_search_core.dll') {
         $from = Join-Path (Join-Path $testRoot 'dist\win-com') $namePart
         $to = Join-Path $binary $namePart
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
@@ -58,6 +60,33 @@ try {
             try { $key.SetValue('Other.Connect', 'must keep even text containing ' + $prog) }
             finally { $key.Dispose() }
         }
+        [RegistrationWorker]::Hosts($dir,$false,$false)
+        $blocked = $false
+        try { & $install -DistDir $binary } catch { if ($_.Exception.Message -notmatch 'x64') {throw}; $blocked=$true }
+        if (!$blocked -or $user.OpenSubKey($word) -or $user.OpenSubKey('Software\Classes\' + $prog)) {
+            throw 'A 32-bit-only host should stop before registration.'
+        }
+        $js = Join-Path $testRoot 'installers\install-wps-js.ps1'
+        $jsRoot = Join-Path $env:APPDATA 'kingsoft\wps\jsaddons'
+        $blocked = $false
+        try { & $js } catch { if ($_.Exception.Message -notmatch 'x64') {throw}; $blocked = $true }
+        if (!$blocked -or (Test-Path -LiteralPath $jsRoot)) { throw 'JS installer modified the profile for x86 WPS.' }
+        [RegistrationWorker]::Hosts($dir,$false,$true)
+        & $js
+        $jsFile = Join-Path $jsRoot 'EnhancedSearch_1.0.0\main.js'
+        if (!(Test-Path -LiteralPath $jsFile -PathType Leaf)) { throw 'Missing JS add-in for x64 WPS.' }
+        [RegistrationWorker]::Hosts($dir,$true,$false)
+        & $js -Uninstall
+        if (Test-Path -LiteralPath $jsFile) { throw 'JS add-in could not be removed after a host change.' }
+        Write-Host 'PASS WPS JS rejected x86, accepted x64 and allowed removal after a host change'
+        & $install -DistDir $binary
+        foreach ($list in $lists) {
+            $key = $user.OpenSubKey($list)
+            try { if ($null -ne $key.GetValue($prog)) { throw 'An incompatible WPS host received permission.' } }
+            finally { $key.Dispose() }
+        }
+        Write-Host 'PASS script registration rejected incompatible hosts, skipped x86 WPS on mixed hosts'
+        [RegistrationWorker]::Hosts($dir,$true,$true)
         & $install -DistDir $binary
         $key = $user.OpenSubKey($word,$true)
         try {

@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/borisxxz/word-wps-enhanced-search/actions/workflows/ci.yml/badge.svg)](https://github.com/borisxxz/word-wps-enhanced-search/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/borisxxz/word-wps-enhanced-search?color=2563eb)](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest)
-[![Platform](https://img.shields.io/badge/Host-Word%20%7C%20WPS%20(x64%20%2B%20x86)-2563eb.svg)](#安装与使用--quick-install)
+[![Platform](https://img.shields.io/badge/Host-Word%20%7C%20WPS%20(x64)-2563eb.svg)](#安装与使用--quick-install)
 [![Core](https://img.shields.io/badge/Core-Rust%20%2B%20WinForms%20(Zero%20Browser)-orange.svg)](#技术架构--architecture)
 
 一款免费开源、免登录、**零浏览器内核（无 WebView2 / Electron）** 的 **Microsoft Word & WPS 文字** 高性能增强搜索、正则替换与批量清洗插件。
@@ -14,7 +14,7 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ## 界面预览 / Screenshots
 
-下图展示已发布界面。开发分支的 Windows 原生面板和 WPS JS 面板均已改用固定搜索操作栏，滚动筛选条件时仍能搜索、高亮和清除高亮。标签支持左右方向键切换。WPS JS 命中列表支持上下方向键、Home / End 移动焦点，按 Enter 或空格定位。
+下图包含当前 x64 安装向导和已发布版本的面板。开发分支的 Windows 原生面板和 WPS JS 面板均已改用固定搜索操作栏，滚动筛选条件时仍能搜索、高亮和清除高亮。标签支持左右方向键切换。WPS JS 命中列表支持上下方向键、Home / End 移动焦点，按 Enter 或空格定位。
 
 Windows 面板较矮时，语言切换会移到状态栏。批量清洗、提取标注和正则语法页可上下滚动，给编辑框与预览留出空间。窄窗中，快捷宏改为两列，搜索选项和格式字段会换行。部分按钮使用短标签，屏幕阅读器仍可读出完整操作名。结果区放不下完整提示时会保留关键操作，悬停可查看完整说明。
 
@@ -24,7 +24,7 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 | :---: | :---: |
 | ![搜索替换主面板](docs/screenshots/01-search-replace.png) | ![批量清洗面板](docs/screenshots/02-batch-clean.png) |
 
-| 内置 67 条正则语法与复合实战速查表 | 正规 Windows GUI 安装向导（x64 + x86 通用） |
+| 内置 67 条正则语法与复合实战速查表 | Windows 安装向导（仅 x64） |
 | :---: | :---: |
 | ![正则语法速查表](docs/screenshots/03-regex-reference.png) | ![Windows GUI 安装向导](docs/screenshots/04-setup-wizard.png) |
 
@@ -36,6 +36,10 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 
 ### Windows 的 Word 与 WPS 文字
 
+**仅支持 x64 Windows 上的 x64 版 Microsoft Word 或 WPS 文字。** 请在 Word 或 WPS 的“关于”页面核对应用位数。即使 Windows 是 64 位，32 位应用也无法使用本版插件。请先换用 x64 版应用。
+
+向导检测到 32 位应用时会禁用对应选项。一个应用是 x64、另一个是 32 位时，只能为 x64 应用启用插件。仅检测到不兼容的应用时不能安装或升级，已有安装仍可卸载。两个应用都未检测到时，可以为之后安装的 x64 版预注册。
+
 1. 在 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases) 选择版本，下载 `WordEnhancedSearch-Setup-v<版本>.exe` 和同一版本的 `SHA256SUMS.txt`。核对来源和 SHA-256 后再安装。下文的安装修复以当前源码构建为准，已发布的旧包行为可能不同。
 2. 保存文档并退出 Word 与 WPS。安装向导按当前用户注册，建议使用默认位置或单独的空目录。勾选 WPS 时会共用 Word 加载项注册并把本插件标识加入 WPS 的两处 `AddinsWL`。只使用 Word 时可以取消 WPS。
 3. 重开选中的宿主，检查功能区的「增强搜索 / Enhanced Search」。若未出现，先核对该插件的加载状态和组织策略，见下方常见问题。
@@ -43,11 +47,11 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 
 旧版安装成功后，如果 Word 提示找不到文件，尤其是安装路径含中文、空格、`#` 或 `%` 时，请退出宿主并用本版在原目录重新安装，以修复加载路径。升级会保留已禁用的状态，重开宿主后请检查加载项列表。若向导提示有两个可能的安装目录，先备份并核对原位置，保留两处文件。
 
-> **使用 v1.2.0 的用户请先检查安装目录。** 旧版卸载可能递归删除整个目录及其中的其他文件。如果安装目录混有文档或其他程序，先把重要文件备份到目录外。不要直接运行旧卸载程序。使用带有按文件清单卸载修复的新版安装器在原位置升级，确认版本后再卸载。
+> **使用 v1.2.0 的用户请先检查安装目录。** 旧版卸载可能递归删除整个目录及其中的其他文件。如果安装目录混有文档或其他程序，先把重要文件备份到目录外。不要直接运行旧卸载程序。在 x64 Windows 上用本版向导确认原安装目录，可选择“卸载插件”。如需继续使用，请先确认应用为 x64 版，再在原位置升级。
 
 ### macOS / Linux 的 WPS 文字
 
-选择 `WordEnhancedSearch-WPS-JS-v<版本>.zip`，或从源码构建 `dist/wps-js`。参照 [WPS JS 安装指南](WPS-JS.md)核对文件。准备 Bash 和 Python 3，退出 WPS，再从项目或解压包的根目录运行以下命令。
+使用支持本地 JSAPI 的 64 位 WPS 文字。选择 `WordEnhancedSearch-WPS-JS-v<版本>.zip`，或从源码构建 `dist/wps-js`。参照 [WPS JS 安装指南](WPS-JS.md)核对文件。准备 Bash 和 Python 3，退出 WPS，再从项目或解压包的根目录运行以下命令。
 
 ```bash
 bash installers/install-wps-js.sh
@@ -85,7 +89,7 @@ bash installers/install-wps-js.sh
 | 层级 | 技术栈 | 说明 |
 |---|---|---|
 | 核心搜索引擎 | Rust (`rust-core/`, `fancy-regex`) | 编译为原生 `enhanced_search_core.dll`，零 GC、毫秒级扫描、完整 UTF-16 偏移映射 |
-| Windows 宿主插件 | C# / .NET Framework 4.x WinForms COM (`win-com/`) | 零 WebView2 进程、原生 32 位透明 Ribbon 图标、490 DIP 自适应停靠任务窗格 |
+| Windows 宿主插件 | C# / .NET Framework 4.x WinForms COM (`win-com/`) | 零 WebView2 进程、带透明通道的 Ribbon 图标、490 DIP 自适应停靠任务窗格 |
 | macOS / Linux | 零框架原生 JS + WPS JSAPI (`wps-js/`, `core/`) | 与 Windows 版功能同步的纯前端离线加载项 |
 | Windows 安装程序 | 单文件自解压 GUI 向导 (`installers/gui-setup/`) | Per-Monitor V2 DPI、自动检测宿主、幂等 `AddinsWL` 写入、标准 Windows 卸载注册 |
 
@@ -95,8 +99,8 @@ bash installers/install-wps-js.sh
 
 ### 前置依赖（Windows）
 
-- 64 位 Windows。推荐 Rust MSVC 工具链、`x86_64-pc-windows-msvc` 与 `i686-pc-windows-msvc` 目标、对应的 C++ 链接工具和 Windows SDK。
-- Windows PowerShell 5.1、.NET Framework 4.x 及其 `csc.exe`。C# 部分直接使用命令行编译器。
+- x64 Windows、Rust MSVC 工具链、`x86_64-pc-windows-msvc` 目标、x64 C++ 链接工具和 Windows SDK。
+- x64 版 Windows PowerShell 5.1、.NET Framework 4.x 及其 `csc.exe`。C# 部分直接使用命令行编译器。
 - JavaScript 回归使用 Node.js 22。浏览器测试还需要 Playwright 和 Edge。
 
 ### 一次构建完整本地候选包
@@ -105,13 +109,13 @@ bash installers/install-wps-js.sh
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-release.ps1
 ```
 
-脚本读取 [ProductInfo.cs](win-com/ProductInfo.cs)，以静态 CRT 选项编译双架构 Rust 核心，运行原生接口测试并构建安装器、WPS JS 离线包和验收包。解压两份 ZIP 后会核对来源、哈希、架构和程序版本，并在临时用户目录和隔离注册表中测试安装、升级和卸载。此命令不发布，也不在日常配置中安装插件。
+脚本读取 [ProductInfo.cs](win-com/ProductInfo.cs)，以静态 CRT 选项编译 x64 Rust 核心，运行原生接口测试并构建安装器、WPS JS 离线包和验收包。解压两份 ZIP 后会核对来源、哈希、架构和程序版本，并在临时用户目录和隔离注册表中测试安装、升级和卸载。此命令不发布，也不在日常配置中安装插件。
 
 默认输出为 `dist\release-v1.3.0`。目录已存在时，用 `-OutputDirectory` 指向尚不存在的新目录。传入 `-Version` 只会校验版本是否与源码一致。原生核心的 Cargo 版本和 WPS JS 注册标识独立维护。
 
 `build-release.ps1`、`tests/build-acceptance.ps1` 和 `tests/release-smoke.ps1` 的相对路径参数均以仓库根目录为准。需要在其他位置读写时也可直接传入绝对路径。
 
-若默认工具链没有安装两种目标，可用 `rustup toolchain list` 查看已有工具链。给上面的命令添加 `-RustToolchain` 和对应名称即可仅对这次编译指定工具链，无需切换全局默认版本。
+若默认工具链缺少 x64 MSVC 目标，可用 `rustup toolchain list` 查看已有工具链。给上面的命令添加 `-RustToolchain` 和对应名称即可仅对这次编译指定工具链，无需切换全局默认版本。
 
 | 位置 | 内容 |
 | --- | --- |
@@ -126,11 +130,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\release-smoke.ps
 
 ### 编译插件与单文件 GUI 安装包
 ```powershell
-# 1. 编译 Rust 核心（x64 + x86 双架构）+ C# COM 插件 + WPS JSAPI 产物
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -RequireX86
+# 1. 编译 x64 Rust 核心和 COM 插件，准备 WPS JSAPI 产物
+powershell -ExecutionPolicy Bypass -File .\build.ps1
 
-# 2. 验证 64 位与 32 位原生 FFI 加载
-powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
+# 2. 验证 x64 原生 FFI 加载
+powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1
 
 # 3. 打包单文件图形化安装包（输出到 dist 目录）
 powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.ps1 -SkipCoreBuild
@@ -138,7 +142,7 @@ powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.
 
 ### 静默安装和卸载
 
-以下参数会实际改动运行用户的配置。先核对安装包版本和校验值。静默首次安装默认注册 Word 和 WPS 并创建应用列表入口，如需选择宿主请用向导。升级时建议省略 `--dir` 沿用已注册的路径。进程退出码 0 表示成功，1 表示操作失败。
+以下参数会实际改动运行用户的配置。先核对安装包版本和校验值。静默首次安装默认注册 Word 和 WPS 并创建应用列表入口。安装器会跳过检测到的不兼容应用，所选应用均不兼容时会在写入前停止。需要指定应用时请用向导。升级时建议省略 `--dir` 沿用已注册的路径。进程退出码 0 表示成功，1 表示操作失败。
 
 | 用途 | 传给安装程序的参数 |
 | --- | --- |
@@ -167,7 +171,7 @@ powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.
 
 ### 离线验收包
 
-完成双架构构建后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\build-acceptance.ps1` 生成 `dist\EnhancedSearch-acceptance.zip`。加 `-SetupPath` 指定本次构建的 `dist` 下的安装 EXE，即可包含安装器验收。用 `-OutputPath` 指定新 ZIP 路径，旧包不会被覆盖。
+完成 x64 构建后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\build-acceptance.ps1` 生成 `dist\EnhancedSearch-acceptance.zip`。加 `-SetupPath` 指定本次构建的 `dist` 下的安装 EXE，即可包含安装器验收。用 `-OutputPath` 指定新 ZIP 路径，旧包不会被覆盖。
 
 按[验收说明](ACCEPTANCE.md)解压到新目录。`-Check Offline` 校验文件、原生架构、偏好和布局。完整包的 `-Check Installer` 与 `-Check Wizard` 在隔离注册表和临时目录中运行，无需安装到日常配置。`Installer` 从临时安装目录经 CLR 类工厂加载两个 COM 类，另用回调模拟启动。正式安装后的自动加载在独立 Windows 测试用户中验收。
 
@@ -177,7 +181,7 @@ powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.
 
 在临时文档输入 `cat cat`，搜索 `cat`，再把第一处改成 `dog`。临时高亮和批量标注应只作用于第二处，清除临时高亮应恢复第二处原有颜色。若两处都改动，临时高亮应显示 0 处。原高亮颜色混合或无法读取时会跳过临时高亮，防止清除时覆盖原格式。建议编辑文档后重新搜索。
 
-Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定位及替换行为。离线 Edge 测试还会加载 WPS JS 适配器，在深浅主题下核对键盘替换、Esc 恢复、取消清洗和中途切窗。
+Node 测试和 Windows x64 冒烟测试使用合成文档核对切换、定位及替换行为。离线 Edge 测试还会加载 WPS JS 适配器，在深浅主题下核对键盘替换、Esc 恢复、取消清洗和中途切窗。
 
 在支持 `DocID` 的 WPS JSAPI 实机中，使用隔离的测试配置，只打开一份可丢弃的空白文档。在增强搜索任务窗格的开发者控制台载入 [live-wps-jsapi.js](tests/live-wps-jsapi.js)。先运行 `runWpsRangeSmoke()`，再运行 `runWpsHighlightSmoke()`。前者返回 5 项，覆盖切窗、旧结果、混色、选区和六类页眉页脚。后者返回 11 项，覆盖受保护或锁定的内容、恢复重试、永久标注和批量撤销。每次只操作自己新建的两份文档，结束后应只剩初始文档。脚本放在验收包内，不装入用户插件。
 
@@ -193,11 +197,11 @@ Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定
 
 直接运行布局检查会加载已构建的 DLL，在当前桌面的屏幕外测试焦点。日常开发建议用下方的 `-HostApp Layout` 命令。它从源码编译临时副本，在独立桌面模拟不同缩放和主题，退出时清理临时目录。两种方式均无需启动 Office 或注册加载项。各轮建议依次运行。
 
-[批量布局检查](tests/pane-scale-matrix.ps1) 在 64 位 Windows 上依次运行 x86 和 x64 进程，两种配色各测五档缩放。每轮还在同一面板中让可用空间按 100% 至 200% 往返变化，检查查询、筛选和键盘焦点。可用 `-Architecture x86`、`-Theme Dark` 或 `-ScalePercent 200` 缩小范围。该测试覆盖 WinForms 控件，不能据此判定 32 位 Office 已通过。
+[批量布局检查](tests/pane-scale-matrix.ps1) 在 x64 Windows 上用 x64 进程检查两种配色和五档缩放，共 10 轮。每轮还在同一面板中让可用空间按 100% 至 200% 往返变化，检查查询、筛选和键盘焦点。可用 `-Theme Dark` 或 `-ScalePercent 200` 缩小范围。此项仅覆盖 WinForms 控件，真实宿主另测。
 
 已安装 Microsoft Edge 和 Playwright 时，运行 `node tests/taskpane-smoke.cjs` 可在离线模拟文档上验证 WPS JS 面板。
 
-在允许加载本地 COM 插件的隔离测试配置中，用与宿主位数相同的 Windows PowerShell 5.1 运行 [live-office-pane.ps1](tests/live-office-pane.ps1)。需要图形桌面。脚本在独立桌面启动新进程，单独编译插件副本并隔离插件配置和日志。它在当前用户下临时注册随机 COM 标识和 Word 加载项键，禁用自动加载，只连接测试实例。原有 [Word 命令](tests/live-word-pane.ps1) 仍可用。
+在允许加载本地 COM 插件的隔离测试配置中，用 x64 版 Windows PowerShell 5.1 运行 [live-office-pane.ps1](tests/live-office-pane.ps1)。需要图形桌面。脚本在独立桌面启动新进程，单独编译插件副本并隔离插件配置和日志。它在当前用户下临时注册随机 COM 标识和 Word 加载项键，禁用自动加载，只连接测试实例。原有 [Word 命令](tests/live-word-pane.ps1) 仍可用。
 
 WPS 测试还需明确指定 `-AllowTemporaryWpsEntry`。独立桌面仍共享当前用户的注册表。脚本只在已有的 `HKCU\Software\Kingsoft\Office\WPS\AddinsWL` 下添加本次测试标识，拒绝覆盖既有项。正常返回和捕获异常时都会清理并核对，请让脚本自行退出。此测试适用于提供中文功能区和多标签窗口的 Windows WPS，未覆盖正式插件安装和自动加载。
 
@@ -219,7 +223,7 @@ powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-word-pane.
 cargo test --locked --manifest-path rust-core/Cargo.toml
 node --test tests/search-engine.test.js
 node tests/taskpane-smoke.cjs
-powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
+powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\pane-layout-smoke.ps1
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-office-pane.ps1 -HostApp Layout -Theme Dark -ScalePercent 200
 # 以下检查分别启动真实宿主
@@ -248,7 +252,7 @@ powershell -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp WPS
 
 1. 保存文档，退出 WPS 后重新打开。
 2. 确认向导勾选了 WPS，核对加载项列表中「增强搜索」的状态。无需为此放开所有第三方插件。若组织策略限制了加载，请联系管理员。
-3. 核对安装包中包含与 WPS 宿主位数相同的原生核心。
+3. 确认 WPS 文字本身是 x64 版，且安装目录中有 `native\x64\enhanced_search_core.dll`。
 </details>
 
 <details>

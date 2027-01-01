@@ -1,6 +1,6 @@
 # WPS 文字增强搜索离线包
 
-这是 WPS 文字的 JSAPI 加载项。Windows 用户通常只需选择 Windows 安装向导，避免在同一个宿主内同时启用 JS 和 COM 两套面板。
+本版只支持 64 位 WPS 文字。Windows 用户通常只需选择 Windows 安装向导，避免在同一个宿主内同时启用 JS 和 COM 两套面板。
 
 ## 安装前
 
@@ -26,7 +26,7 @@ bash installers/install-wps-js.sh
 
 ## Windows 上的 JSAPI 版本
 
-在解压目录中使用 Windows PowerShell 5.1。仅在需要 JSAPI 且当前用户允许载入本地加载项时执行。
+请确认 Windows 和 WPS 文字均为 x64 版，使用 x64 版 Windows PowerShell 5.1。完整保留解压目录内的 `installers/windows-x64.ps1` 和 `installers/WindowsArchitecture.cs`。安装时会用这两个文件检查应用架构，检测到 32 位 WPS 时会停止。卸载无需通过这项检查。仅在需要 JSAPI 且当前用户允许载入本地加载项时执行。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installers\install-wps-js.ps1

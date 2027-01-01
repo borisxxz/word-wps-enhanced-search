@@ -5,7 +5,6 @@ param([Parameter(Mandatory)][string]$Directory)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'installers\build-common.ps1')
-. (Join-Path $PSScriptRoot 'office-image.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $version = Get-EnhancedSearchVersion
 $tag = "v$version"
@@ -42,6 +41,9 @@ function Expand-LocalPackage {
             $name = $entry.FullName
             if ($name -notmatch '^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$' -or
                 $seen.ContainsKey($name)) { throw "Invalid ZIP path: $name" }
+            if ($name -like 'dist/win-com/*' -and $name -cnotin 'dist/win-com/EnhancedSearchAddIn.dll','dist/win-com/native/x64/enhanced_search_core.dll') {
+                throw "Unexpected Windows payload in test kit: $name"
+            }
             $seen[$name] = $true
             if ($name -ceq $Manifest) { continue }
             # Do not execute extracted code unless it matches the local source or exact local build.
@@ -76,12 +78,13 @@ $manifest = [regex]::Match($embedded, '(?s)<assembly xmlns="urn:schemas-microsof
 if (!$manifest.Success) { throw 'Missing setup manifest.' }
 [xml]$xml = $manifest.Value
 if ($xml.assembly.assemblyIdentity.version -cne "$version.0") { throw 'Wrong embedded manifest version.' }
-foreach ($arch in 'x86','x64') {
-    $file = Join-Path $root "dist\win-com\native\$arch\enhanced_search_core.dll"
-    Assert-PortableBinary $file
-    if ((Get-OfficeImageArchitecture $file) -ne $arch) { throw "Wrong Rust DLL architecture: $arch" }
-}
-Write-Host "PASS installer and embedded manifest $tag, x86 and x64 Rust DLLs"
+if ($xml.assembly.assemblyIdentity.processorArchitecture -cne 'amd64') { throw 'Expected an x64 setup manifest.' }
+$managed = Join-Path $root 'dist\win-com\EnhancedSearchAddIn.dll'
+$native = Join-Path $root 'dist\win-com\native\x64\enhanced_search_core.dll'
+Assert-EnhancedSearchVersion $managed $version
+Assert-X64Image $native
+Assert-PortableBinary $native
+Write-Host "PASS x64 installer and manifest $tag, x64 COM add-in and Rust DLL"
 Write-Host 'PASS no local source or Windows user paths detected in release binaries'
 
 $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
@@ -97,7 +100,7 @@ try {
     }
     & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $acceptance 'tests\wps-profile-smoke.ps1') -PackageRoot '..\WPS JS'
     if ($LASTEXITCODE) { throw 'WPS distribution profile test failed.' }
-    & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $acceptance 'tests\native-arch-smoke.ps1') -RequireX86
+    & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $acceptance 'tests\native-arch-smoke.ps1')
     if ($LASTEXITCODE) { throw 'Native tests from the extracted acceptance kit failed.' }
     & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $acceptance 'tests\run-acceptance.ps1') -Check Installer
     if ($LASTEXITCODE) { throw 'Packaged installer tests failed.' }

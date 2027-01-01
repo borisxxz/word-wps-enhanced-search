@@ -14,22 +14,19 @@ Assert-BuildPath $pluginRoot $outExe
 
 if (-not $SkipCoreBuild) {
     Write-Host "[Installer 1] Building plugin core first..."
-    & (Join-Path $pluginRoot "build.ps1") -SkipRustBuild
+    & (Join-Path $pluginRoot "build.ps1")
 }
 
 $winComDir = Join-Path $pluginRoot "dist\win-com"
 $dllPath = Join-Path $winComDir "EnhancedSearchAddIn.dll"
 $native64 = Join-Path $winComDir "native\x64\enhanced_search_core.dll"
-$native32 = Join-Path $winComDir "native\x86\enhanced_search_core.dll"
-foreach ($file in $dllPath,$native64,$native32) { Assert-BuildPath $pluginRoot $file }
-if (-not (Test-Path -LiteralPath $dllPath) -or (-not (Test-Path -LiteralPath $native64) -and -not (Test-Path -LiteralPath $native32))) {
-    throw "Missing build output in $winComDir. Run build.ps1 first."
+foreach ($file in $dllPath,$native64) {
+    Assert-BuildPath $pluginRoot $file
+    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing x64 build output: $file. Run build.ps1 first." }
+    Assert-PortableBinary $file
 }
-
 Assert-EnhancedSearchVersion $dllPath $Version
-foreach ($file in $dllPath,$native64,$native32) {
-    if (Test-Path -LiteralPath $file -PathType Leaf) { Assert-PortableBinary $file }
-}
+Assert-X64Image $native64
 
 $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("es_setup_build_" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmpDir | Out-Null
@@ -101,21 +98,15 @@ try {
     New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
     Copy-Item -LiteralPath $dllPath -Destination $stageDir -Force
     Copy-Item -LiteralPath $icoPath -Destination $stageDir -Force
-    if (Test-Path -LiteralPath $native64) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x64") | Out-Null
-        Copy-Item -LiteralPath $native64 -Destination (Join-Path $stageDir "native\x64") -Force
-    }
-    if (Test-Path -LiteralPath $native32) {
-        New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x86") | Out-Null
-        Copy-Item -LiteralPath $native32 -Destination (Join-Path $stageDir "native\x86") -Force
-    }
+    New-Item -ItemType Directory -Force -Path (Join-Path $stageDir "native\x64") | Out-Null
+    Copy-Item -LiteralPath $native64 -Destination (Join-Path $stageDir "native\x64") -Force
 
     $zipPath = Join-Path $tmpDir "Payload.zip"
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
     # 3. Compile standalone GUI Setup.exe
     $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-    if (-not (Test-Path $csc)) { $csc = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe" }
+    if (!(Test-Path -LiteralPath $csc)) { throw "Missing x64 Framework compiler: $csc" }
     $manifest = Join-Path $tmpDir "setup.manifest"
     [xml]$manifestXml = [IO.File]::ReadAllText((Join-Path $setupDir 'setup.manifest'))
     $manifestXml.assembly.assemblyIdentity.SetAttribute('version', "$Version.0")
@@ -123,6 +114,7 @@ try {
     $selfCleanup = Join-Path $setupDir "RemoveSelf.ps1"
     $csFiles = @(
         (Join-Path $pluginRoot "win-com\ProductInfo.cs"),
+        (Join-Path $pluginRoot "installers\WindowsArchitecture.cs"),
         (Join-Path $setupDir "SetupConfig.cs"),
         (Join-Path $setupDir "SetupFiles.cs"),
         (Join-Path $setupDir "SetupRegistry.cs"),
@@ -130,7 +122,7 @@ try {
     )
 
     Write-Host "[Installer 1] Compiling single-file GUI installer: $outExe ..."
-    & $csc /nologo /codepage:65001 /target:winexe /optimize+ /platform:anycpu /out:$outExe `
+    & $csc /nologo /codepage:65001 /target:winexe /optimize+ /platform:x64 /out:$outExe `
         /win32icon:$icoPath `
         /win32manifest:$manifest `
         "/resource:$zipPath,Payload.zip" `

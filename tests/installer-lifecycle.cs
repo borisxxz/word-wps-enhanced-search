@@ -17,7 +17,9 @@ internal static class InstallerLifecycle
     private const string Settings = @"Software\WordEnhancedSearch\Setup";
     private const string Res = @"Software\Microsoft\Office\16.0\Word\Resiliency\";
     private static readonly string[] Lists = { @"Software\Kingsoft\Office\WPS\AddinsWL", @"Software\Kingsoft\Office\6.0\wps\AddinsWL" };
-    private static readonly string[] Files = { Managed, @"native\x64\enhanced_search_core.dll", @"native\x86\enhanced_search_core.dll", "app.ico", "Uninstall.exe" };
+    private const string Native = @"native\x64\enhanced_search_core.dll";
+    private const string Legacy = @"native\x86\enhanced_search_core.dll";
+    private static readonly string[] Files = { Managed, Native, "app.ico", "Uninstall.exe" };
     private static readonly string[] Logs = { "addin.log", "addin.log.1", "addin.log.2" };
     private static readonly string[] Data = { "storage.json", "storage.json.bak", "storage.json.0123456789abcdef0123456789abcdef.tmp" };
     private static string root, local, roaming, logs, bin, version;
@@ -77,7 +79,7 @@ internal static class InstallerLifecycle
         Require((int)Value(Res + "DoNotDisableAddinList", "Other.Connect") == 1, "Sibling exception changed");
     }
 
-    private static void CheckInstall(string dir, bool wps = true, bool apps = true, int behavior = 3)
+    private static void CheckInstall(string dir, bool wps = true, bool apps = true, int behavior = 3, bool legacy = false)
     {
         Require((string)Value(Settings, "InstallLocation") == dir, "Location not recorded");
         Require((int)Value(Word + Prog, "LoadBehavior") == behavior, "LoadBehavior mismatch");
@@ -97,14 +99,24 @@ internal static class InstallerLifecycle
             string input = name == "Uninstall.exe" ? setup.Location : Path.Combine(bin, name);
             Require(Fingerprint(file) == Fingerprint(input), "Payload mismatch: " + name);
         }
+        var inventory = (string[])Value(Settings, "Files");
+        var expected = new List<string>(Files);
+        if (legacy) expected.Add(Legacy);
+        Require(inventory.Length == expected.Count, "Incorrect installation inventory length");
+        foreach (string name in expected)
+        {
+            string record = Fingerprint(Path.Combine(dir, name)).Replace("-", "") + " " + name;
+            Require(Array.IndexOf(inventory, record) >= 0, "Inventory mismatch: " + name);
+        }
         CheckCom(dir);
         CheckOthers();
     }
 
     private static void CheckCom(string dir)
     {
-        foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
-        using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+        // A process-remapped HKCU can share the same test subkey across both views.
+        // Verify the x64 classes here. CI checks the real redirected view separately.
+        using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
         {
             foreach (string prog in new[] { Prog, Pane })
             {
@@ -116,7 +128,7 @@ internal static class InstallerLifecycle
                     else Require(key != null && (string)key.GetValue("") == id && ip != null &&
                         (string)ip.GetValue("CodeBase") == "file:///" + Path.Combine(dir, Managed).Replace('\\', '/') &&
                         (string)ip.GetValue("Assembly") == AssemblyName.GetAssemblyName(Path.Combine(dir, Managed)).FullName &&
-                        (string)ip.GetValue("ThreadingModel") == "Both", "COM view mismatch: " + view + " " + prog);
+                        (string)ip.GetValue("ThreadingModel") == "Both", "x64 COM view mismatch: " + prog);
                 }
             }
         }
@@ -124,8 +136,7 @@ internal static class InstallerLifecycle
 
     private static void SetConnectCodeBase(string code)
     {
-        foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
-        using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+        using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64))
         using (var ip = hive.OpenSubKey(@"Software\Classes\CLSID\{A1E45D10-6C2B-4B9E-9A11-5E80D2010001}\InprocServer32", true))
             ip.SetValue("CodeBase", code);
     }
@@ -206,6 +217,15 @@ internal static class InstallerLifecycle
         }
     }
 
+    private static void AddLegacyCore(string dir)
+    {
+        string file = Path.Combine(dir, Legacy);
+        Sample(file);
+        var inventory = new List<string>((string[])Value(Settings, "Files"));
+        inventory.Add(Fingerprint(file).Replace("-", "") + " " + Legacy);
+        Put(Settings, "Files", inventory.ToArray());
+    }
+
     private static void Exercise(string mode)
     {
         foreach (string path in Lists) Put(path, "Other.Connect", "keep");
@@ -219,6 +239,7 @@ internal static class InstallerLifecycle
         Sample(Path.Combine(roaming, Product, "storage.json.keep"));
         Sample(Path.Combine(roaming, Product, "storage.json.not-an-id.tmp"));
 
+        InstallerSandbox.HostImages(root, true, true);
         string dir = Path.Combine(root, "混用 100% & files");
         if (mode == "--activation")
         {
@@ -240,6 +261,27 @@ internal static class InstallerLifecycle
             });
             return;
         }
+        InstallerSandbox.HostImages(root, false, false);
+        Command(setup, false, "--dir=" + dir);
+        Require(!Directory.Exists(dir), "32-bit hosts caused an installation");
+        Removed();
+        InstallerSandbox.HostImages(root, true, false);
+        Command(setup, true, "--dir=" + dir);
+        CheckInstall(dir, false);
+        Require((int)Value(Settings, "Word") == 1 && (int)Value(Settings, "WPS") == 0, "Expected Word only");
+        Command(setup, true, "--uninstall");
+        Removed();
+        InstallerSandbox.HostImages(root, false, true);
+        Command(setup, true, "--dir=" + dir);
+        CheckInstall(dir);
+        Require((int)Value(Settings, "Word") == 0 && (int)Value(Settings, "WPS") == 1, "Expected WPS only");
+        InstallerSandbox.HostImages(root, false, false);
+        Command(setup, false);
+        CheckInstall(dir);
+        Command(setup, true, "--uninstall");
+        Removed();
+        InstallerSandbox.HostImages(root, true, true);
+        Console.WriteLine("PASS incompatible hosts refused before writes, mixed hosts filtered, uninstall still available");
         string collision = Path.Combine(root, "conflict");
         Sample(Path.Combine(collision, "app.ico"));
         Command(setup, false, "--dir=" + collision);
@@ -258,14 +300,15 @@ internal static class InstallerLifecycle
         Command(setup, true, "--dir=" + dir);
         CheckInstall(dir);
         CheckData(true);
-        Console.WriteLine("PASS fresh setup v" + version + ", both COM views, Word LoadBehavior 3, both WPS lists and Apps entry");
+        Require(!Directory.Exists(Path.GetDirectoryName(Path.Combine(dir, Legacy))), "Fresh setup installed a legacy core");
+        Console.WriteLine("PASS fresh setup v" + version + ", x64 classes and core only, Word LoadBehavior 3, both WPS lists and Apps entry");
 
         // Model the previous installer with its old Apps entry and no file inventory.
         Registry.CurrentUser.DeleteSubKeyTree(Settings);
         Put(Apps, "DisplayVersion", "1.2.0");
         Put(Word + Prog, "LoadBehavior", 2);
         Put(Res + "DoNotDisableAddinList", Prog, 1);
-        using (File.Open(Path.Combine(dir, Files[2]), FileMode.Open, FileAccess.Read, FileShare.None))
+        using (File.Open(Path.Combine(dir, Native), FileMode.Open, FileAccess.Read, FileShare.None))
             Command(setup, false);
         Require(Value(Settings, "InstallLocation") == null, "Blocked legacy upgrade wrote settings");
         Command(setup, true);
@@ -285,7 +328,7 @@ internal static class InstallerLifecycle
         CheckFile(nested);
         Console.WriteLine("PASS invalid inventory refused before upgrade or removal");
 
-        string locked = Path.Combine(dir, Files[2]);
+        string locked = Path.Combine(dir, Native);
         using (File.Open(locked, FileMode.Open, FileAccess.Read, FileShare.None))
         {
             Command(setup, false);
@@ -295,6 +338,8 @@ internal static class InstallerLifecycle
         CheckData(true);
         Console.WriteLine("PASS busy binary stopped upgrade and uninstall without disturbing old files or settings");
 
+        // Simulate a previous dual-architecture inventory and a failure after registration.
+        AddLegacyCore(dir);
         var installer = engine.GetMethod("Install");
         var injected = new InvalidOperationException("test after registration");
         Action<int, string> failure = (progress, message) => { if (progress == 94) throw injected; };
@@ -302,7 +347,13 @@ internal static class InstallerLifecycle
         try { installer.Invoke(null, new object[] { dir, true, false, false, failure }); }
         catch (TargetInvocationException ex) { if (ex.InnerException != injected) throw; observed = true; }
         Require(observed, "Missing rollback test checkpoint");
+        CheckFile(Path.Combine(dir, Legacy));
+        CheckInstall(dir, true, true, 2, true);
+        CheckData(true);
+        Command(setup, true);
         CheckInstall(dir, true, true, 2);
+        Require(!Directory.Exists(Path.GetDirectoryName(Path.Combine(dir, Legacy))), "Retired core left behind");
+        Console.WriteLine("PASS verified legacy core restored on rollback and removed on upgrade");
         Require(Directory.GetFiles(dir, "*.setup-*", SearchOption.AllDirectories).Length == 0, "Setup backup leaked after rollback");
         Console.WriteLine("PASS failed upgrade rolled back files, WPS values, Apps and COM registration");
 
@@ -359,6 +410,20 @@ internal static class InstallerLifecycle
         Require(!Directory.Exists(clean), "Clean package directory was not removed");
         Removed();
 
+        Command(setup, true, "--dir=" + clean);
+        AddLegacyCore(clean);
+        string custom = Path.Combine(clean, Legacy);
+        string neighbor = Path.Combine(Path.GetDirectoryName(custom), "notes.txt");
+        Sample(neighbor);
+        File.WriteAllText(custom, "user replacement");
+        Command(setup, true);
+        CheckInstall(clean);
+        Command(setup, true, "--uninstall");
+        Removed();
+        CheckFile(neighbor);
+        Require(File.ReadAllText(custom) == "user replacement", "Modified legacy file was deleted");
+        Console.WriteLine("PASS upgrade and uninstall preserved a modified legacy core and its sibling");
+
         string self = Path.Combine(root, "self 100% & 中文");
         Sample(Path.Combine(self, "keep.txt"));
         Command(setup, true, "--dir=" + self);
@@ -394,7 +459,10 @@ internal static class InstallerLifecycle
                     Require(info.ProductVersion == version && info.FileVersion == version + ".0" &&
                         AssemblyName.GetAssemblyName(file).Version.ToString() == version + ".0", "Version mismatch: " + file);
                 }
-                Console.WriteLine("PASS setup filename, product, file and assembly versions v" + version);
+                Require(AssemblyName.GetAssemblyName(setup.Location).ProcessorArchitecture == ProcessorArchitecture.Amd64 &&
+                        AssemblyName.GetAssemblyName(Path.Combine(bin, Managed)).ProcessorArchitecture == ProcessorArchitecture.Amd64,
+                        "Setup and COM library must target x64");
+                Console.WriteLine("PASS x64 setup and COM assembly, filename, product, file and assembly versions v" + version);
                 Exercise(args.Length == 3 ? args[2] : "");
             });
             return 0;

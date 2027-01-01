@@ -1,5 +1,6 @@
 using System;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -57,6 +58,36 @@ internal static class InstallerSandbox
             using (var key = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
                 if ((string)key.GetValue(Marker) != id)
                     throw new InvalidOperationException("Unmapped HKCU view: " + view);
+        }
+    }
+
+    // PE header fixtures under a temporary directory in a mapped HKCU. They are never executed.
+    public static void HostImages(string root, bool word64, bool wps64)
+    {
+        string token = Registry.CurrentUser.GetValue(Marker) as string;
+        Guid owner;
+        if (!Guid.TryParseExact(token, "N", out owner)) throw new InvalidOperationException("Unmapped test HKCU.");
+        Verify(token);
+        foreach (string exe in new[] { "WINWORD.EXE", "wps.exe" })
+        {
+            bool x64 = exe == "WINWORD.EXE" ? word64 : wps64;
+            string dir = Directory.CreateDirectory(Path.Combine(root, "Host images " + token, x64 ? "A" : "B")).FullName;
+            string path = Path.Combine(dir, exe);
+            if (!File.Exists(path))
+            {
+                using (var writer = new BinaryWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write)))
+                {
+                    writer.Write((ushort)0x5a4d);
+                    writer.BaseStream.Position = 0x3c;
+                    writer.Write(64);
+                    writer.Write(0x4550);
+                    writer.Write((ushort)(x64 ? 0x8664 : 0x014c));
+                    writer.BaseStream.Position = 88;
+                    writer.Write((ushort)(x64 ? 0x20b : 0x10b));
+                }
+            }
+            using (var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths\" + exe))
+                key.SetValue("", "\"" + path + "\"");
         }
     }
 

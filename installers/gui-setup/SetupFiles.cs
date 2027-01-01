@@ -15,8 +15,9 @@ namespace PluginSetup
     {
         public const string Uninstaller = "Uninstall.exe";
         public const string X64 = @"native\x64\" + SetupConfig.NativeDllName;
-        public const string X86 = @"native\x86\" + SetupConfig.NativeDllName;
-        private static readonly string[] Names = { SetupConfig.ManagedDllName, X64, X86, "app.ico", Uninstaller };
+        // Never shipped by this installer. Recognize old manifests for in-place upgrade and rollback.
+        private const string LegacyX86 = @"native\x86\" + SetupConfig.NativeDllName;
+        private static readonly string[] Names = { SetupConfig.ManagedDllName, X64, LegacyX86, "app.ico", Uninstaller };
         private static readonly string Self = Assembly.GetExecutingAssembly().Location;
         // Setup operations are serialized. Retrying a blocked v1.2 upgrade in the same
         // wizard must not reflection-load the same byte array into this AppDomain twice.
@@ -131,7 +132,7 @@ namespace PluginSetup
                     foreach (var entry in zip.Entries)
                     {
                         string name = entry.FullName.Replace('/', '\\');
-                        if (Array.IndexOf(Names, name) < 0 || name == Uninstaller || entry.Length == 0)
+                        if (Array.IndexOf(Names, name) < 0 || name == LegacyX86 || name == Uninstaller || entry.Length == 0)
                             throw new InvalidDataException("Unexpected package file: " + name);
                         using (var input = entry.Open())
                         using (var bytes = new MemoryStream())
@@ -142,7 +143,7 @@ namespace PluginSetup
                     }
                 }
             }
-            if (!Has(SetupConfig.ManagedDllName) || !Has("app.ico") || (!Has(X64) && !Has(X86)))
+            if (!Has(SetupConfig.ManagedDllName) || !Has("app.ico") || !Has(X64))
                 throw new InvalidDataException("Incomplete installation package.");
             payload.Add(Uninstaller, File.ReadAllBytes(Self));
         }
@@ -160,7 +161,7 @@ namespace PluginSetup
                 if (!File.Exists(file)) continue;
                 if (!previous.ContainsKey(name))
                     throw new IOException("A file with the same name already exists. Choose an empty folder: " + file);
-                if (IsSelf(file) || (!installing && Hash(file) != previous[name])) continue;
+                if (IsSelf(file) || ((!installing || !Has(name)) && Hash(file) != previous[name])) continue;
                 // Fail before replacing any files when Office still holds a binary.
                 try { using (File.Open(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { } }
                 catch (IOException ex) { throw new IOException("Close Word / WPS and retry. File in use: " + file, ex); }
@@ -313,10 +314,10 @@ namespace PluginSetup
             {
                 foreach (string file in temporary) File.Delete(file);
             }
+            // An upgrade retires only the verified legacy DLL. Leave modified files and siblings alone.
+            if (previous.ContainsKey(LegacyX86)) DeleteEmpty(Path.GetDirectoryName(Path.Combine(dir, LegacyX86)));
             if (payload.Count > 0) return;
-            // Only attempt to remove empty directories belonging to the package.
-            foreach (string name in new[] { X86, X64 })
-                if (previous.ContainsKey(name)) DeleteEmpty(Path.GetDirectoryName(Path.Combine(dir, name)));
+            if (previous.ContainsKey(X64)) DeleteEmpty(Path.GetDirectoryName(Path.Combine(dir, X64)));
             if (previous.Count > 0)
             {
                 DeleteEmpty(Path.Combine(dir, "native"));

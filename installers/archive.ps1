@@ -13,7 +13,10 @@ function New-VerifiedPackage {
     $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
     if ([IO.Path]::GetExtension($output) -ne '.zip') { throw 'Expected a .zip output.' }
     $records = [ordered]@{}
-    foreach ($name in ($Files | Sort-Object)) {
+    # Keep punctuation and case ordering identical across PowerShell 5.1 and 7.
+    $sorted = $Files.Clone()
+    [Array]::Sort($sorted, [StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $sorted) {
         if ($name -notmatch '^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$' -or
             $records.Contains($name) -or $name -eq $Manifest) { throw "Invalid or duplicate archive name: $name" }
         $path = Join-Path $Root $name

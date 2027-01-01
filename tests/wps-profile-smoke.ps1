@@ -7,7 +7,8 @@ $reference = Split-Path -Parent $PSScriptRoot
 $PackageRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($reference, $PackageRoot))
 $entryPoint = (Resolve-Path -LiteralPath (Join-Path $PackageRoot 'installers\install-wps-js.ps1')).ProviderPath
 if ($PSBoundParameters.ContainsKey('PackageRoot')) {
-    $paths = @('installers\install-wps-js.ps1','installers\wps-files.txt')
+    $paths = @('installers\install-wps-js.ps1','installers\wps-files.txt',
+        'installers\windows-x64.ps1','installers\WindowsArchitecture.cs')
     $paths += [IO.File]::ReadAllLines((Join-Path $reference 'installers\wps-files.txt')) | ForEach-Object { "dist\wps-js\EnhancedSearch_1.0.0\$_" }
     foreach ($path in $paths) {
         if ((Get-FileHash -LiteralPath (Join-Path $reference $path)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $PackageRoot $path)).Hash) {
