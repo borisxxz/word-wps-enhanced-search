@@ -1,5 +1,5 @@
 // Exercise the actual installed classes in a dedicated STA without starting Office.
-// Read the installer's temporary COM registration through the mapped HKCR. Only
+// Read the installer's temporary COM registration through the mapped roots. Only
 // the CLR class factory is exercised here. The Windows COM resolver and Office's
 // automatic loading policy belong to the separate InstalledWord/WPS tests.
 using System;
@@ -37,22 +37,33 @@ internal static class InstallerActivation
 
     static object Activate(string prog, string name, string path)
     {
-        Guid id;
-        using (var key = Registry.ClassesRoot.OpenSubKey(prog + @"\CLSID"))
+        Guid id = Guid.Empty;
+        IClassFactory factory = null;
+        // Keep machine-wide services (e.g. WinForms and system providers) available
+        // during construction. Only the CLR factory lookup needs the private roots.
+        InstallerSandbox.WithClasses(() =>
         {
-            Require(key != null, "Missing isolated ProgID: " + prog);
-            id = new Guid((string)key.GetValue(""));
-        }
-        using (var key = Registry.ClassesRoot.OpenSubKey(@"CLSID\" + id.ToString("B") + @"\InprocServer32"))
-            Require(key != null && (string)key.GetValue("") == "mscoree.dll" &&
-                (string)key.GetValue("Class") == "EnhancedSearchAddIn." + name &&
-                (string)key.GetValue("CodeBase") == "file:///" + path.Replace('\\', '/'), "Unexpected COM server for " + prog);
+            using (var key = Registry.ClassesRoot.OpenSubKey(prog + @"\CLSID"))
+            {
+                Require(key != null, "Missing isolated ProgID: " + prog);
+                id = new Guid((string)key.GetValue(""));
+            }
+            string server = @"CLSID\" + id.ToString("B") + @"\InprocServer32";
+            using (var key = Registry.ClassesRoot.OpenSubKey(server))
+            using (var machine = Registry.LocalMachine.OpenSubKey(@"Software\Classes\" + server))
+            {
+                foreach (var registration in new[] { key, machine })
+                    Require(registration != null && (string)registration.GetValue("") == "mscoree.dll" &&
+                        (string)registration.GetValue("Class") == "EnhancedSearchAddIn." + name &&
+                        (string)registration.GetValue("CodeBase") == "file:///" + path.Replace('\\', '/'),
+                        "Unexpected COM server for " + prog);
+            }
+            Guid factoryId = typeof(IClassFactory).GUID;
+            DllGetClassObject(ref id, ref factoryId, out factory);
+        });
 
         IntPtr ptr;
         var iid = new Guid("00000000-0000-0000-C000-000000000046"); // IUnknown
-        Guid factoryId = typeof(IClassFactory).GUID;
-        IClassFactory factory;
-        DllGetClassObject(ref id, ref factoryId, out factory);
         try { factory.CreateInstance(IntPtr.Zero, ref iid, out ptr); }
         finally { Marshal.ReleaseComObject(factory); }
         try
@@ -91,12 +102,9 @@ internal static class InstallerActivation
         object connection = null, pane = null;
         try
         {
-            InstallerSandbox.WithClasses(() =>
-            {
-                connection = Activate(prog, "Connect", path);
-                IsolatedDiagnostics.Redirect(connection.GetType().Assembly, dir);
-                pane = Activate(paneId, "SearchPaneControl", path);
-            });
+            connection = Activate(prog, "Connect", path);
+            IsolatedDiagnostics.Redirect(connection.GetType().Assembly, dir);
+            pane = Activate(paneId, "SearchPaneControl", path);
             // Bind this worker's callback interfaces to the exact LoadFrom assembly
             // returned by the class factory. Do not help the activation itself resolve.
             var loaded = connection.GetType().Assembly;

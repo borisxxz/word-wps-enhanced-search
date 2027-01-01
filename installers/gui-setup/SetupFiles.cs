@@ -245,23 +245,21 @@ namespace PluginSetup
             // Only data goes through the environment. The fixed cleanup script never
             // receives a command fragment, enumerates user files, or deletes a tree.
             string shell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-            var info = new ProcessStartInfo(shell, "-NoProfile -NonInteractive -Command -")
+            // On UTF-8 consoles .NET Framework writes a BOM to redirected stdin.
+            // Pass only the embedded text as one argument, independent of the console.
+            string command;
+            using (var script = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("RemoveSelf.ps1")))
+                command = script.ReadToEnd().Replace("\"", "\\\"");
+            var info = new ProcessStartInfo(shell, "-NoProfile -NonInteractive -Command \"" + command + "\"")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                RedirectStandardInput = true
+                WindowStyle = ProcessWindowStyle.Hidden
             };
             info.EnvironmentVariables["ES_UNINSTALL_FILE"] = Self;
             info.EnvironmentVariables["ES_UNINSTALL_HASH"] = digest;
             info.EnvironmentVariables["ES_UNINSTALL_PARENT"] = Process.GetCurrentProcess().Id.ToString();
-            using (var script = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("RemoveSelf.ps1")))
-            using (var worker = Process.Start(info))
-            {
-                worker.StandardInput.WriteLine(script.ReadToEnd());
-                worker.StandardInput.WriteLine();
-                worker.StandardInput.Close();
-            }
+            Process.Start(info).Dispose(); // The child waits for this process to exit.
         }
 
         private static void DeleteEmpty(string folder)

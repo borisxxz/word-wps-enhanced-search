@@ -13,7 +13,15 @@
         if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) { return }
     }
     if ([IO.File]::Exists([IO.Path]::Combine($directory,'EnhancedSearchAddIn.dll'))) { return }
-    if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $env:ES_UNINSTALL_HASH) { return }
+    # PSModulePath can refer to the PowerShell 7 version of Microsoft.PowerShell.Utility.
+    # Keep the check independent of module discovery in Windows PowerShell.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($file)
+        try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+    if ($hash -cne $env:ES_UNINSTALL_HASH) { return }
     [IO.File]::Delete($file)
     try { [IO.Directory]::Delete($directory, $false) } catch [IO.IOException] { }
 }

@@ -9,6 +9,7 @@ internal static class InstallerSandbox
 {
     private const string Marker = "EsInstallerTestOwner";
     private static readonly IntPtr CurrentUser = new IntPtr(unchecked((int)0x80000001));
+    private static RegistryKey testRoot;
     [DllImport("advapi32.dll")]
     private static extern int RegOverridePredefKey(IntPtr key, IntPtr replacement);
 
@@ -18,35 +19,46 @@ internal static class InstallerSandbox
         if (error != 0) throw new Win32Exception(error);
     }
 
-    // Only the activator needs HKCR. Use the exact registrations from the mapped
-    // user's installer, and restore class lookup before invoking add-in callbacks.
+    private static void WithRoot(RegistryHive hive, RegistryKey root, RegistryKey replacement, string id, Action test)
+    {
+        IntPtr handle = new IntPtr((int)hive);
+        Override(handle, replacement.Handle.DangerousGetHandle());
+        try
+        {
+            if ((string)root.GetValue(Marker) != id)
+                throw new InvalidOperationException("Missing test mapping: " + root.Name);
+            test();
+        }
+        finally
+        {
+            Override(handle, IntPtr.Zero);
+            if ((string)root.GetValue(Marker) == id)
+                throw new InvalidOperationException("Test mapping remains: " + root.Name);
+        }
+    }
+
+    // Elevated CI workers can resolve COM classes via HKLM\Software\Classes.
+    // Both lookups must see the same private registration. Restore both roots
+    // before running any add-in callbacks. Never install into the machine hive.
     public static void WithClasses(Action activate)
     {
         string id = Registry.CurrentUser.GetValue(Marker) as string;
         Guid token;
-        if (!Guid.TryParseExact(id, "N", out token)) throw new InvalidOperationException("Not in an installer test.");
+        if (!Guid.TryParseExact(id, "N", out token) || testRoot == null || (string)testRoot.GetValue(Marker) != id)
+            throw new InvalidOperationException("Not in an installer test.");
         Verify(id);
         using (var classes = Registry.CurrentUser.OpenSubKey(@"Software\Classes", true))
         {
             if (classes == null || classes.GetValue(Marker) != null) throw new InvalidOperationException("Expected private classes.");
             classes.SetValue(Marker, id);
-            IntPtr hkcr = new IntPtr(unchecked((int)0x80000000));
-            Override(hkcr, classes.Handle.DangerousGetHandle());
             try
             {
-                if ((string)Registry.ClassesRoot.GetValue(Marker) != id)
-                    throw new InvalidOperationException("HKCR sandbox identity check failed.");
-                activate();
+                WithRoot(RegistryHive.LocalMachine, Registry.LocalMachine, testRoot, id, () =>
+                    WithRoot(RegistryHive.ClassesRoot, Registry.ClassesRoot, classes, id, activate));
             }
-            finally
-            {
-                Override(hkcr, IntPtr.Zero);
-                if ((string)Registry.ClassesRoot.GetValue(Marker) == id)
-                    throw new InvalidOperationException("HKCR sandbox mapping remains.");
-                classes.DeleteValue(Marker);
-            }
+            finally { classes.DeleteValue(Marker); }
         }
-        Console.WriteLine("PASS process-only HKCR mapped to test registration and restored");
+        Console.WriteLine("PASS process-only HKLM and HKCR mapped to test registration and restored");
     }
 
     private static void Verify(string id)
@@ -109,7 +121,9 @@ internal static class InstallerSandbox
                     mapped = true;
                     Verify(id);
                     Console.WriteLine("PASS isolated HKCU verified in default, 32-bit and 64-bit views");
-                    test();
+                    testRoot = key;
+                    try { test(); }
+                    finally { testRoot = null; }
                     Verify(id);
                 }
                 finally
