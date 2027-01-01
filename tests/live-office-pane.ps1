@@ -8,6 +8,7 @@ param(
     [switch]$TraceStartup,
     [switch]$PreferencesOnly,
     [switch]$CrossScreen,
+    [switch]$RequireMixedDpi,
     [ValidatePattern('\A[0-9a-f]{16}\z')][string]$TestId = [guid]::NewGuid().ToString('N').Substring(0, 16),
     [ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System',
     [ValidateSet(0, 100, 125, 150, 175, 200)][int]$ScalePercent = 0
@@ -15,12 +16,21 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if ($RequireMixedDpi -and (!$CrossScreen -or $ScalePercent)) {
+    throw 'Use -RequireMixedDpi with -CrossScreen and without simulated scaling.'
+}
 if ($CrossScreen -and $HostApp -ne 'Word') { throw 'Use -HostApp Word for -CrossScreen.' }
 if ($PreferencesOnly -and $HostApp -ne 'Layout') { throw 'Use -HostApp Layout for -PreferencesOnly.' }
 if ($HostApp -eq 'WPS' -and !$AllowTemporaryWpsEntry) {
     throw 'WPS needs explicit permission via -AllowTemporaryWpsEntry for one temporary AddinsWL value.'
 }
 if ($HostApp -ne 'WPS' -and $AllowTemporaryWpsEntry) { throw 'The WPS allowlist option is only for -HostApp WPS.' }
+if ($CrossScreen) {
+    $check = @('-RequirePair')
+    if ($RequireMixedDpi) { $check += '-RequireMixedDpi' }
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'display-smoke.ps1') @check
+    if ($LASTEXITCODE) { throw 'Display preflight failed before registration or host activation.' }
+}
 . (Join-Path $PSScriptRoot 'office-image.ps1')
 $image = Get-OfficeHostImage -HostApp $HostApp
 $hostExe = $image.Path
@@ -56,7 +66,7 @@ try {
         $edits['int dpi = GetDeviceCaps(dc, 88);'] = "int dpi = $dpi;"
     }
     $matched = @{}
-    $sources = foreach ($file in Get-ChildItem -Path (Join-Path $root 'win-com') -Filter '*.cs' -File) {
+    $sources = foreach ($file in Get-ChildItem -LiteralPath (Join-Path $root 'win-com') -Filter '*.cs' -File) {
         $source = [IO.File]::ReadAllText($file.FullName)
         foreach ($pattern in $edits.Keys) {
             if ($source.Contains($pattern)) {
@@ -100,7 +110,9 @@ try {
     $driver = Join-Path $dir 'PaneSmoke.exe'
     $tests = @('office-pane-smoke.cs', 'wps-pane-smoke.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     if ($CrossScreen) {
-        $tests += '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', (Join-Path $PSScriptRoot 'word-monitor-smoke.cs')
+        if ($RequireMixedDpi) { $tests += '/define:REQUIRE_MIXED_DPI' }
+        $tests += '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
+            (Join-Path $PSScriptRoot 'display-probe.cs'), (Join-Path $PSScriptRoot 'word-monitor-smoke.cs')
     }
     & (Join-Path $framework 'csc.exe') /nologo /codepage:65001 /target:exe "/platform:$arch" "/out:$driver" `
         /reference:System.dll /reference:System.Core.dll /reference:Microsoft.CSharp.dll `
@@ -111,6 +123,7 @@ try {
     if ($HostApp -eq 'Layout') {
         # Keep focus checks off the interactive desktop, with no COM registration.
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'pane-layout-smoke.ps1') -Destination $dir
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'isolated-input.cs') -Destination $dir
         & $driver Layout $hostExe $ScalePercent
         if ($LASTEXITCODE) { throw 'Standalone layout check failed.' }
         return

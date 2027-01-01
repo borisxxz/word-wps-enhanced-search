@@ -5,7 +5,7 @@
 
 $ErrorActionPreference = "Stop"
 $dllPath = Join-Path $BinDir "EnhancedSearchAddIn.dll"
-if (-not (Test-Path $dllPath)) { throw "Missing managed DLL: $dllPath" }
+if (-not (Test-Path -LiteralPath $dllPath)) { throw "Missing managed DLL: $dllPath" }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("es_arch_smoke_" + [Guid]::NewGuid().ToString("N"))
 $created = New-Item -ItemType Directory -Path $tmp
@@ -69,8 +69,8 @@ public static class ArchSmoke
     [IO.File]::WriteAllText($csPath, $code, [Text.Encoding]::UTF8)
 
     # Copy AddIn + native into temp test folder so LoadLibrary resolves relative to assembly
-    Copy-Item $dllPath $tmp -Force
-    Copy-Item -Recurse -Force (Join-Path $BinDir "native") (Join-Path $tmp "native")
+    Copy-Item -LiteralPath $dllPath -Destination $tmp -Force
+    Copy-Item -Recurse -Force -LiteralPath (Join-Path $BinDir "native") -Destination (Join-Path $tmp "native")
 
     $archs = @(
         @{ Name = "x64"; Csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; Platform = "x64"; Native = (Join-Path $tmp "native\x64\enhanced_search_core.dll"); Required = $true },
@@ -82,7 +82,7 @@ public static class ArchSmoke
             Write-Host '[SKIP] x64 cannot run on 32-bit Windows.'
             continue
         }
-        if (-not (Test-Path $a.Native)) {
+        if (-not (Test-Path -LiteralPath $a.Native)) {
             if ($a.Required) { throw "Missing required $($a.Name) native DLL: $($a.Native)" }
             Write-Host "[SKIP] $($a.Name) native DLL not present."
             continue

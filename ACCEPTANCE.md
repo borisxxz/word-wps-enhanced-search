@@ -8,17 +8,21 @@
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check Inventory
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check Displays
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check Offline
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check Layout
 ```
 
 - `Inventory` 只读查看当前注册表视图中可用的宿主、版本和可执行文件架构。另一视图的注册可能不同。
+- `Displays` 在每块屏幕上创建一个隐藏测量窗口，打印物理边界、工作区与有效 DPI。多屏优先选择 DPI 不同且工作区都至少 1000×680 的一对。使用 `-RequireMixedDpi` 可在启动 Word 之前单独确认条件，不具备时返回非零退出码。
 - `Offline` 校验包内文件、运行 Rust 接口和文档切换测试，再用独立桌面检查深色 200% 的 WinForms 布局。64 位系统运行 x86 和 x64，32 位系统只运行 x86。原生接口、适配器和范围测试把插件诊断日志写入临时测试目录，结束后删除。
-- `Layout` 在可用架构上依次运行两种配色和五档模拟缩放。64 位 Windows 共 20 轮。实际窗口 DPI 另列。系统缩放不会改变。
+- `Layout` 在可用架构上依次运行两种配色和五档模拟缩放。64 位 Windows 共 20 轮。每轮在同一个面板模拟 100% 到 200% 再返回时的可用空间，逐步检查查询、已展开的筛选、焦点和首个方向键。实际窗口 DPI 另列。系统缩放不会改变。
 
 ### Windows 安装、升级、卸载与偏好
 
 带有 `dist\WordEnhancedSearch-Setup-v*.exe` 的完整验收包支持以下两项。只带 DLL 的包需先用匹配构建和 `tests\build-acceptance.ps1 -SetupPath` 重新打包。直接向已有包添加文件会触发清单检查。
+
+验收包内 `installer-lifecycle.ps1` 的 `-SetupPath` 和 `-SnapshotDirectory`，以及 `wps-profile-smoke.ps1` 的 `-PackageRoot`，都可用绝对路径。相对路径以本文件所在的根目录为准。例如 `..\wizard-results` 会在验收包目录旁创建新目录。
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check Installer
@@ -26,6 +30,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 ```
 
 - `Installer` 在测试进程中把 HKCU 映射到本次随机创建的测试键，核对注册表视图后再加载安装器。文件、偏好和日志使用临时目录。覆盖新装、模拟旧版、覆盖升级、占用与回滚、自卸载、保留其他文件和按需清理。也会用隔离键验证开发注册脚本，并在临时 APPDATA 下测试 Windows WPS JS 配置。测试结束会撤销映射并删除测试键。
+- `Installer` 还会在带中文、空格、`#` 和字面量 `%20` 的临时目录中安装。检查旧版转义路径和新版原样路径，两个目录都存在且都有卸载器时必须停止。进程内重定向 HKCR 后，调用 CLR 类工厂加载实际安装的两个 COM 类，核对程序集位置与接口，再模拟启动，验证四个功能区按钮与图标、面板和原生核心。Office 自动加载和系统 COM 解析请另按下节实测。
 - `Wizard` 需要图形桌面，使用相同的隔离机制。它在独立桌面运行中英文向导，实际操作安装、重开、卸载和完成页。需要留图时可另行执行 `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\installer-lifecycle.ps1 -Wizard -SnapshotDirectory ..\wizard-results`，使用尚不存在的目录。截图将安装路径替换为示例目录。
 - `Offline` 和 `Layout` 的 200% 深色用例还会检查双面板偏好、收藏和方案、关闭再打开、损坏配置与写入锁。浏览器回归另测 JS 草稿、跨窗保存冲突和键盘定位。
 
@@ -33,7 +38,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 
 以下操作会修改当前用户的注册表、安装目录和 WPS 加载许可。仅在允许正式安装的独立 Windows 测试用户中进行。不要在日常配置中执行。先核对整包哈希，确认没有同名安装和其他 Office 窗口，使用与宿主位数相同的 Windows PowerShell 5.1。若测试老版本，使用专用空目录，避免用旧卸载器删除混用目录。
 
-1. 从解压后的 `dist` 启动向导。首次测试选择 Word、WPS 和应用列表入口，记录安装位置和应用列表版本号。也可在旧版原目录直接升级。退出向导后重开确认原目录和选择。
+1. 从解压后的 `dist` 启动向导。首次测试选择 Word、WPS 和应用列表入口，记录安装位置和应用列表版本号。建议在路径含中文和空格的专用空目录再测一次。也可在旧版原目录直接升级。退出向导后重开确认原目录和选择。
 2. 依次运行下列命令中与已选宿主对应的检查。脚本核对注册路径、DLL 哈希和宿主位数，创建新的隐藏实例，等待已连接的加载项，检查功能区、图片、面板、实际文档搜索和恢复。若没有自动连接则失败。记录并调查结果，不要强制连接或放开全局信任。
 
 ```powershell
@@ -46,6 +51,21 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 
 只需验证接口时，用 `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-com-smoke.ps1 -HostApp Word -AdapterOnly`，也可将 Word 换成 WPS。此模式从包中加载 DLL，启动真实宿主处理合成文档，跳过正式注册与启动加载检查。
 
+### 真实 Word 双屏往返
+
+在允许临时注册测试加载项的独立配置中运行。脚本选择与 Word 位数一致的客户端，先检查屏幕，再用随机 COM 标识在独立桌面启动 Word。只移动测试文档窗口，退出后核对还原窗口位置并移除测试注册。两块屏幕工作区都需至少 1000×680。以下命令任选一条。
+
+```powershell
+# 普通双屏往返，允许相同 DPI
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check WordScreens
+# 真实混合 DPI 验收，需要已配置不同 DPI 的扩展屏
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check WordScreens -RequireMixedDpi
+```
+
+严格检查会对照两块屏幕独立测得的有效 DPI，要求 Word 框架 DPI 随屏幕变化并在返回时还原。查询框和列表按各自窗口的感知模式核对。系统感知控件的 DPI 可能始终相同。两种模式均检查控件可见性、列表焦点、首键、精确选区、原色和正文。真实混合 DPI 验收需看到 `PASS measured mixed DPI transition and return` 且整条命令成功。模拟倍率不能用于严格检查。
+
+首次聚焦有三组时间。输出中的 `Word ribbon lookup` 是测试脚本查找功能区并切换选项卡的时间，`button invocation to observed focus` 从调用面板按钮开始计时。`PaneStartup` 记录插件内部的回调、面板创建和聚焦时间，可用于判断等待发生在哪一步。
+
 ### 真实 32 位 Word 或 Windows WPS
 
 在独立测试用户中先关闭其他 Office 实例，使用尚未安装正式插件的配置。测试会创建合成文档。范围测试要求新建隐藏进程，停靠面板测试会在独立桌面临时注册随机 COM 标识和 Word 加载项，关闭时删除。宿主与测试脚本均需能使用当前语言版本的功能区。
@@ -54,7 +74,7 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-accepta
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\run-acceptance.ps1 -Check Word32
 ```
 
-若有两块工作区至少 1000×680 的扩展屏，可加 `-CrossScreen`。检查往返后两处选区、查询、列表焦点、正文、颜色和窗口位置。真实不同缩放的验收须在已配置不同 DPI 的设备上完成，核对每屏日志里框架、查询框和列表的 DPI。
+若有两块工作区至少 1000×680 的扩展屏，可加 `-CrossScreen`。检查往返后两处选区、查询、列表焦点、正文、颜色和窗口位置。如需单独验收真实混合 DPI，再运行上方带 `-RequireMixedDpi` 的 `WordScreens`。
 
 仅在独立测试用户明确允许新增并清理一个随机 WPS 加载许可项时，才执行下一条。独立桌面与当前用户共用 AddinsWL。脚本不会启用所有第三方插件。
 

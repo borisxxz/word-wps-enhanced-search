@@ -36,15 +36,35 @@ namespace PluginSetup
                 using (var root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
                 using (var ip = root.OpenSubKey(@"Software\Classes\CLSID\" + SetupConfig.ConnectGuid + @"\InprocServer32"))
                 {
-                    Uri codeBase;
-                    if (ip == null || !Uri.TryCreate(ip.GetValue("CodeBase") as string, UriKind.Absolute, out codeBase)
-                        || !codeBase.IsFile || codeBase.IsUnc || Path.GetFileName(codeBase.LocalPath) != SetupConfig.ManagedDllName)
-                        continue;
-                    string dir = Path.GetDirectoryName(codeBase.LocalPath);
-                    if (File.Exists(Path.Combine(dir, SetupFiles.Uninstaller))) return dir;
+                    string code = ip == null ? null : ip.GetValue("CodeBase") as string;
+                    if (code == null || !Regex.IsMatch(code, @"\Afile:///[a-zA-Z]:/", RegexOptions.IgnoreCase)) continue;
+                    // RegAsm uses a literal path. The old installer percent-encoded it instead.
+                    // A literal '#' is part of a folder name. Never trim it as a URL fragment.
+                    string literal = InstalledFolder(code.Substring(8).Replace('/', '\\'));
+                    string legacy = null;
+                    Uri uri;
+                    if (code.Contains("%") && !code.Contains("#") && Uri.TryCreate(code, UriKind.Absolute, out uri)
+                        && uri.IsFile && !uri.IsUnc && uri.Query.Length == 0)
+                        legacy = InstalledFolder(uri.LocalPath);
+                    if (literal != null && legacy != null && !String.Equals(literal, legacy, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool zh = System.Globalization.CultureInfo.CurrentUICulture.Name.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+                        throw new IOException((zh
+                            ? "两个目录都含有卸载程序，无法确认原安装位置。请备份资料，核对这两个目录后再重试。"
+                            : "Both folders contain uninstallers. Back up your files and check which folder holds the original installation before retrying.")
+                            + Environment.NewLine + literal + Environment.NewLine + legacy);
+                    }
+                    if (literal != null || legacy != null) return literal ?? legacy;
                 }
             }
             return null;
+        }
+
+        private static string InstalledFolder(string path)
+        {
+            if (!String.Equals(Path.GetFileName(path), SetupConfig.ManagedDllName, StringComparison.OrdinalIgnoreCase)) return null;
+            string dir = Path.GetDirectoryName(path);
+            return File.Exists(Path.Combine(dir, SetupFiles.Uninstaller)) ? dir : null;
         }
 
         internal static bool Option(string name)
@@ -147,8 +167,12 @@ namespace PluginSetup
                 }
             }
             if (!enabled) return;
-            string assembly = AssemblyName.GetAssemblyName(dll).FullName;
-            string code = new Uri(dll).AbsoluteUri;
+            // Match .NET Framework RegAsm /codebase. The CLR class factory treats %20,
+            // UTF-8 escapes etc. as literal file names when loading a registered COM DLL.
+            var identity = AssemblyName.GetAssemblyName(dll);
+            string assembly = identity.FullName;
+            string code = identity.CodeBase;
+            if (String.IsNullOrEmpty(code)) throw new IOException("Missing assembly CodeBase.");
             RegisterComClass(view, SetupConfig.ConnectGuid, SetupConfig.ConnectProgId, SetupConfig.ConnectClass, assembly, code, false);
             RegisterComClass(view, SetupConfig.PaneGuid, SetupConfig.PaneProgId, SetupConfig.PaneClass, assembly, code, true);
         }

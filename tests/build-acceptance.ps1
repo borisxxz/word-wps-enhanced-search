@@ -6,6 +6,7 @@ $root = Split-Path -Parent $PSScriptRoot
 if (!$OutputPath) { $OutputPath = Join-Path $root 'dist\EnhancedSearch-acceptance.zip' }
 . (Join-Path $root 'installers\build-common.ps1')
 . (Join-Path $root 'installers\archive.ps1')
+$OutputPath = Resolve-EnhancedSearchBuildPath $OutputPath
 $version = Get-EnhancedSearchVersion
 Assert-EnhancedSearchVersion (Join-Path $root 'dist\win-com\EnhancedSearchAddIn.dll') $version
 $files = @(
@@ -17,8 +18,10 @@ $files = @(
     'tests/adapter-range-smoke.cs', 'tests/isolated-diagnostics.cs', 'tests/live-range-smoke.ps1', 'tests/live-office-pane.ps1',
     'tests/live-com-smoke.ps1', 'tests/preferences-smoke.ps1',
     'tests/installer-lifecycle.ps1', 'tests/installer-sandbox.cs', 'tests/installer-lifecycle.cs', 'tests/installer-wizard.cs',
+    'tests/installed-activation.cs', 'tests/isolated-input.cs',
     'tests/registration-smoke.ps1', 'tests/wps-profile-smoke.ps1',
     'tests/live-word-pane.ps1', 'tests/pane-layout-smoke.ps1', 'tests/pane-scale-matrix.ps1',
+    'tests/display-probe.cs', 'tests/display-smoke.ps1',
     'tests/office-pane-smoke.cs', 'tests/word-monitor-smoke.cs', 'tests/wps-pane-smoke.cs',
     'tests/search-engine.test.js', 'tests/taskpane-smoke.cjs', 'tests/synthetic-wps.cjs',
     'tests/wps-profile-smoke.py', 'tests/live-wps-jsapi.js',
@@ -27,7 +30,7 @@ $files = @(
 foreach ($file in ($files -like '*.dll')) { Assert-PortableBinary (Join-Path $root $file) }
 $files += @(Get-VerifiedWpsFiles)
 if ($SetupPath) {
-    $setup = Get-Item -LiteralPath $SetupPath
+    $setup = Get-Item -LiteralPath (Resolve-EnhancedSearchBuildPath $SetupPath)
     if ($setup.Directory.FullName -ne (Join-Path $root 'dist') -or $setup.Name -notmatch '^WordEnhancedSearch-Setup-v\d+\.\d+\.\d+\.exe$') {
         throw 'Select the setup EXE built in dist.'
     }

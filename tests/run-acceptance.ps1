@@ -2,19 +2,24 @@
 #Requires -PSEdition Desktop
 [CmdletBinding()]
 param(
-    [ValidateSet('Inventory','Offline','Layout','Word32','WPS32','Installer','Wizard','InstalledWord','InstalledWPS')][string]$Check = 'Offline',
+    [ValidateSet('Inventory','Displays','WordScreens','Offline','Layout','Word32','WPS32','Installer','Wizard','InstalledWord','InstalledWPS')][string]$Check = 'Offline',
     [switch]$AllowTemporaryWpsEntry,
-    [switch]$CrossScreen
+    [switch]$CrossScreen,
+    [switch]$RequireMixedDpi
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if ($AllowTemporaryWpsEntry -and $Check -ne 'WPS32') { throw 'Only WPS32 accepts -AllowTemporaryWpsEntry.' }
 if ($CrossScreen -and $Check -ne 'Word32') { throw 'Only Word32 accepts -CrossScreen.' }
 
+if ($RequireMixedDpi -and $Check -notin 'Displays','WordScreens') {
+    throw 'Use -RequireMixedDpi with Displays or WordScreens.'
+}
+
 function Invoke-DesktopCheck {
-    param([string]$File, [string[]]$Options)
+    param([string]$File, [string[]]$Options, [string]$Shell = (Join-Path $PSHOME 'powershell.exe'))
     $script = Join-Path $PSScriptRoot $File
-    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -STA -ExecutionPolicy Bypass -File $script @Options
+    & $Shell -NoProfile -STA -ExecutionPolicy Bypass -File $script @Options
     if ($LASTEXITCODE) { throw "$File failed with code $LASTEXITCODE." }
 }
 
@@ -49,6 +54,21 @@ if ($Check -eq 'Inventory') {
             Write-Host "$app $($info.Architecture) $($info.Version)"
         } catch { Write-Host "UNAVAILABLE $app ($($_.Exception.Message))" }
     }
+    return
+}
+if ($Check -in 'Displays','WordScreens') {
+    $options = @()
+    if ($RequireMixedDpi) { $options += '-RequireMixedDpi' }
+    if ($Check -eq 'Displays') {
+        Invoke-DesktopCheck 'display-smoke.ps1' $options
+        return
+    }
+    $word = Get-OfficeHostImage -HostApp Word
+    $folder = if ($word.Architecture -eq 'x86' -and [Environment]::Is64BitOperatingSystem) { 'SysWOW64' }
+        elseif ($word.Architecture -eq 'x64' -and ![Environment]::Is64BitProcess) { 'Sysnative' }
+        else { 'System32' }
+    $shell = Join-Path $env:SystemRoot "$folder\WindowsPowerShell\v1.0\powershell.exe"
+    Invoke-DesktopCheck 'live-word-pane.ps1' (@('-TraceStartup','-CrossScreen') + $options) $shell
     return
 }
 if ($Check -eq 'Layout') {

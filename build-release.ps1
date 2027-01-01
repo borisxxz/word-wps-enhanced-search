@@ -11,7 +11,7 @@ $tag = "v$Version"
 $notes = Join-Path $root "docs\releases\$tag.md"
 if (!(Test-Path -LiteralPath $notes -PathType Leaf)) { throw "Missing release notes for $tag." }
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root "dist\release-$tag" }
-$destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
+$destination = Resolve-EnhancedSearchBuildPath $OutputDirectory
 if (Test-Path -LiteralPath $destination) { throw 'Release destination already exists. Choose a new -OutputDirectory.' }
 
 $setup = "WordEnhancedSearch-Setup-$tag.exe"

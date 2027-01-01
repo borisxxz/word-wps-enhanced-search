@@ -114,12 +114,51 @@ internal static class InstallerLifecycle
                 {
                     if (dir == null) Require(key == null && ip == null, "COM registration remains");
                     else Require(key != null && (string)key.GetValue("") == id && ip != null &&
-                        (string)ip.GetValue("CodeBase") == new Uri(Path.Combine(dir, Managed)).AbsoluteUri &&
+                        (string)ip.GetValue("CodeBase") == "file:///" + Path.Combine(dir, Managed).Replace('\\', '/') &&
                         (string)ip.GetValue("Assembly") == AssemblyName.GetAssemblyName(Path.Combine(dir, Managed)).FullName &&
                         (string)ip.GetValue("ThreadingModel") == "Both", "COM view mismatch: " + view + " " + prog);
                 }
             }
         }
+    }
+
+    private static void SetConnectCodeBase(string code)
+    {
+        foreach (RegistryView view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+        using (var hive = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+        using (var ip = hive.OpenSubKey(@"Software\Classes\CLSID\{A1E45D10-6C2B-4B9E-9A11-5E80D2010001}\InprocServer32", true))
+            ip.SetValue("CodeBase", code);
+    }
+
+    private static void CheckAmbiguousLocation()
+    {
+        string a = Path.Combine(root, "folder%20name"), b = Path.Combine(root, "folder name");
+        string code = "file:///" + Path.Combine(a, Managed).Replace('\\', '/');
+        // A '#' or a literal escape in the system TEMP path can make this pair
+        // impossible. Never put a fixture outside this worker's test directory.
+        if (new Uri(code).LocalPath != Path.Combine(b, Managed))
+        {
+            Console.WriteLine("SKIP ambiguous URI fixture outside temporary root");
+            return;
+        }
+        Sample(Path.Combine(a, "Uninstall.exe"));
+        Sample(Path.Combine(b, "Uninstall.exe"));
+        SetConnectCodeBase(code);
+        bool refused = false;
+        try { engine.GetMethod("GetExistingInstallDir").Invoke(null, null); }
+        catch (TargetInvocationException ex)
+        {
+            var error = ex.InnerException as IOException;
+            if (error == null || !error.Message.Contains(a) || !error.Message.Contains(b)) throw;
+            refused = true;
+        }
+        Require(refused, "Ambiguous registration accepted");
+        Command(setup, false);
+        Command(setup, false, "--uninstall");
+        CheckFile(Path.Combine(a, "Uninstall.exe"));
+        CheckFile(Path.Combine(b, "Uninstall.exe"));
+        Require(Value(Settings, "InstallLocation") == null, "Ambiguous registration wrote settings");
+        Console.WriteLine("PASS ambiguous literal and escaped folders rejected before install or uninstall");
     }
 
     private static void Removed()
@@ -167,7 +206,7 @@ internal static class InstallerLifecycle
         }
     }
 
-    private static void Exercise(bool wizard)
+    private static void Exercise(string mode)
     {
         foreach (string path in Lists) Put(path, "Other.Connect", "keep");
         Put(Word + "Other.Connect", "LoadBehavior", 2);
@@ -181,7 +220,17 @@ internal static class InstallerLifecycle
         Sample(Path.Combine(roaming, Product, "storage.json.not-an-id.tmp"));
 
         string dir = Path.Combine(root, "混用 100% & files");
-        if (wizard)
+        if (mode == "--activation")
+        {
+            dir = Path.Combine(root, "插件 #1 100% & %20");
+            Command(setup, true, "--dir=" + dir);
+            CheckInstall(dir);
+            InstallerActivation.Check(dir, Prog, Pane, Managed);
+            CheckInstall(dir);
+            CheckData(true);
+            return; // The parent removes this worker's temporary files after the DLLs unload.
+        }
+        if (mode == "--wizard")
         {
             InstallerWizard.Run(setup, dir, () => CheckInstall(dir, false), () =>
             {
@@ -201,6 +250,7 @@ internal static class InstallerLifecycle
         Removed();
         Console.WriteLine("PASS unregistered directory and foreign file collision protected");
 
+        dir += " #1 %20";
         string sample = Path.Combine(dir, "MY-SYNTHETIC-SIBLING.txt");
         string nested = Path.Combine(dir, "Unrelated", "sentinel.txt");
         Sample(sample);
@@ -264,12 +314,20 @@ internal static class InstallerLifecycle
         CheckData(true);
         Console.WriteLine("PASS missing DLL repaired and Word-only / no Apps choices preserved across silent reinstall");
 
-        // v1.2 also supported an installation with no Apps listing or WPS permission.
-        // Recover its location via CodeBase and preserve the absence of both options.
+        // Literal '#', '%20' and space characters must identify the original folder even
+        // when no Apps entry exists and the private setup record is no longer available.
         Registry.CurrentUser.DeleteSubKeyTree(Settings);
         Command(setup, true);
         CheckInstall(dir, false, false, 2);
-        Console.WriteLine("PASS legacy Word-only location recovered without enabling WPS or adding an Apps entry");
+        Console.WriteLine("PASS literal CodeBase recovered without truncation or URL decoding");
+
+        // A v1.2 install stored an escaped URI instead. It must upgrade in place.
+        Registry.CurrentUser.DeleteSubKeyTree(Settings);
+        CheckAmbiguousLocation();
+        SetConnectCodeBase(new Uri(Path.Combine(dir, Managed)).AbsoluteUri);
+        Command(setup, true);
+        CheckInstall(dir, false, false, 2);
+        Console.WriteLine("PASS legacy escaped Word-only registration upgraded without enabling WPS or adding an Apps entry");
 
         Sample(Path.Combine(dir, "app.ico"));
         Command(setup, true, "--uninstall");
@@ -317,7 +375,8 @@ internal static class InstallerLifecycle
         try
         {
             root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
-            Require((args.Length == 2 || (args.Length == 3 && args[2] == "--wizard")) && Path.GetFileName(root).StartsWith("es_install_test_")
+            Require((args.Length == 2 || (args.Length == 3 && (args[2] == "--wizard" || args[2] == "--activation"))) &&
+                Path.GetFileName(root).StartsWith("es_install_test_")
                 && !File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint), "Run via installer-lifecycle.ps1");
             local = Path.Combine(root, "Local");
             roaming = Path.Combine(root, "Roaming");
@@ -336,7 +395,7 @@ internal static class InstallerLifecycle
                         AssemblyName.GetAssemblyName(file).Version.ToString() == version + ".0", "Version mismatch: " + file);
                 }
                 Console.WriteLine("PASS setup filename, product, file and assembly versions v" + version);
-                Exercise(args.Length == 3);
+                Exercise(args.Length == 3 ? args[2] : "");
             });
             return 0;
         }

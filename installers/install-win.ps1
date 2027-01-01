@@ -20,7 +20,13 @@ if (-not $hasX64 -and -not $hasX86) {
 
 $asm = [System.Reflection.AssemblyName]::GetAssemblyName($dllPath)
 $asmFullName = $asm.FullName
-$codeBase = (New-Object System.Uri($dllPath)).AbsoluteUri
+# Match .NET Framework RegAsm /codebase. PowerShell 7 may not supply AssemblyName.CodeBase.
+# Keep spaces, Unicode, '#' and literal '%' unchanged for the CLR class factory.
+$codeBase = $asm.CodeBase
+if (!$codeBase) {
+    $prefix = if ($dllPath.StartsWith('\\')) { 'file:' } else { 'file:///' }
+    $codeBase = $prefix + $dllPath.Replace('\','/')
+}
 
 $connectGuid  = "{A1E45D10-6C2B-4B9E-9A11-5E80D2010001}"
 $connectProg  = "EnhancedSearchAddIn.Connect"

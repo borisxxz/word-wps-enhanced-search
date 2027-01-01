@@ -3,7 +3,7 @@ using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Windows.Forms;
+using Display = DisplayProbe.Display;
 
 internal static partial class OfficePaneSmoke
 {
@@ -37,8 +37,10 @@ internal static partial class OfficePaneSmoke
             {
                 Rect client;
                 var origin = new Point();
-                if (!GetClientRect(p, out client) || !ClientToScreen(p, ref origin)) return false;
-                var area = new Rectangle(origin.X, origin.Y, client.Right, client.Bottom);
+                if (!GetClientRect(p, out client)) return false;
+                var end = new Point { X = client.Right, Y = client.Bottom };
+                if (!ClientToScreen(p, ref origin) || !ClientToScreen(p, ref end)) return false;
+                var area = Rectangle.FromLTRB(origin.X, origin.Y, end.X, end.Y);
                 if (!area.Contains(bounds))
                 {
                     if (diagnose) Console.WriteLine("Clipped {0} {1} in {2} {3}", ClassName(child), bounds, ClassName(p), area);
@@ -49,20 +51,24 @@ internal static partial class OfficePaneSmoke
             return false;
         }
 
-        void MoveFrame(Screen screen, int width)
+        void MoveFrame(Display screen, int width)
         {
-            var area = screen.WorkingArea;
-            int w = Math.Min(width, area.Width - 40);
-            int h = Math.Min(956, area.Height - 40);
+            var area = screen.Work;
+            int w = Math.Min((int)Math.Round(width * screen.Dpi / 96.0), area.Width - 40);
+            int h = Math.Min((int)Math.Round(956 * screen.Dpi / 96.0), area.Height - 40);
             Require(w >= 960 && h >= 640, "Two extended displays with at least 1000 x 680 working area are required.");
             // Change only the test frame. Keep activation and z-order unchanged.
-            Require(Owned(owner, pid) && owner == GetAncestor(window, 2) && IsWindowVisible(owner) &&
+            Action move = () => Require(Owned(owner, pid) && owner == GetAncestor(window, 2) && IsWindowVisible(owner) &&
                 SetWindowPos(owner, IntPtr.Zero, area.Left + (area.Width - w) / 2, area.Top + (area.Height - h) / 2,
                     w, h, 0x04 | 0x10), "Could not move the private document window.");
+            move();
+            // Word can accept a larger suggested frame while handling a DPI transition.
+            // Refit once on the new monitor without changing the user's pane width.
+            if (!screen.Bounds.Contains(BoundsOf(owner))) move();
             WaitFor(() => screen.Bounds.Contains(BoundsOf(owner)), "The frame did not reach the requested screen.");
         }
 
-        void CheckDock(Screen screen, IntPtr editor, IntPtr results, string term, int index)
+        uint CheckDock(Display screen, IntPtr editor, IntPtr results, string term, int index)
         {
             // Word can resize the docked pane asynchronously after moving its outer frame.
             Rectangle frame = Rectangle.Empty, input = Rectangle.Empty, rows = Rectangle.Empty;
@@ -78,13 +84,16 @@ internal static partial class OfficePaneSmoke
                     input = queryBounds;
                     rows = listBounds;
                     stable = 0;
-                    Console.WriteLine("Layout {0} frame {1} query {2} list {3}", screen.DeviceName, frame, input, rows);
+                    Console.WriteLine("Layout {0} frame {1} query {2} list {3}", screen.Name, frame, input, rows);
                 }
                 return ++stable >= 3 && screen.Bounds.Contains(frame) && InsideDock(editor, input, stable == 3) &&
                     InsideDock(results, rows, stable == 3) && !input.IntersectsWith(rows);
-            }, "Docked controls overlap, extend outside the frame or never settle on " + screen.DeviceName);
+            }, "Docked controls overlap, extend outside the frame or never settle on " + screen.Name);
             Console.WriteLine("Monitor {0} frame {1} query {2} list {3} DPI {4}/{5}/{6}",
-                screen.DeviceName, frame, input, rows, GetDpiForWindow(owner), GetDpiForWindow(editor), GetDpiForWindow(results));
+                screen.Name, frame, input, rows, GetDpiForWindow(owner), GetDpiForWindow(editor), GetDpiForWindow(results));
+            uint dpi = DisplayProbe.VerifyWindow(owner, screen, "frame");
+            DisplayProbe.VerifyWindow(editor, screen, "query");
+            DisplayProbe.VerifyWindow(results, screen, "results");
             Require(Query == editor && Handle(list) == results && Focus() == results, "Moving changed the docked controls or keyboard focus.");
             var text = new StringBuilder(term.Length + 2);
             SendMessage(editor, 0x0d, (IntPtr)text.Capacity, text);
@@ -94,13 +103,25 @@ internal static partial class OfficePaneSmoke
                 "Moving changed the query, matches, focused row, or exact selection.");
             Require(Color == original && (int)doc.Range(last, last + 2).HighlightColorIndex == 5, "Moving changed a source color.");
             CheckText();
+            return dpi;
         }
 
         partial void CheckMonitors(string term)
         {
-            var main = Screen.PrimaryScreen;
-            var other = Array.Find(Screen.AllScreens, screen => !screen.Primary && screen.Bounds != main.Bounds);
-            Require(other != null, "Two extended displays are required for -CrossScreen.");
+            using (var probe = new DisplayProbe())
+            {
+#if REQUIRE_MIXED_DPI
+                var pair = DisplayProbe.FindPair(probe.Read(), true);
+#else
+                var pair = DisplayProbe.FindPair(probe.Read(), false);
+#endif
+                Require(pair != null, "Required display pair unavailable on the private desktop.");
+                CheckRoundTrip(term, pair[0], pair[1]);
+            }
+        }
+
+        void CheckRoundTrip(string term, Display main, Display other)
+        {
             var originalFrame = new Placement { Size = Marshal.SizeOf(typeof(Placement)) };
             Require(Owned(owner, pid) && GetWindowPlacement(owner, ref originalFrame), "Expected our private Word frame.");
             try
@@ -109,13 +130,19 @@ internal static partial class OfficePaneSmoke
                 var editor = Query;
                 var results = MoveFocus(list);
                 MoveFrame(main, 1640);
-                CheckDock(main, editor, results, term, 1);
+                uint start = CheckDock(main, editor, results, term, 1);
                 MoveFrame(other, 1340);
-                CheckDock(other, editor, results, term, 1);
+                uint middle = CheckDock(other, editor, results, term, 1);
                 Key(list, 38, 72, false); // Up once on the second monitor
                 WaitFor(() => Selected(0), "Up on the other screen did not locate the first occurrence.");
                 MoveFrame(main, 1640);
-                CheckDock(main, editor, results, term, 0);
+                uint end = CheckDock(main, editor, results, term, 0);
+                Require(start == end, "Word frame DPI did not return to the original value.");
+                Console.WriteLine("Screen DPI {0}/{1}/{0}, Word frame DPI {2}/{3}/{4}", main.Dpi, other.Dpi, start, middle, end);
+#if REQUIRE_MIXED_DPI
+                Require(start == main.Dpi && middle == other.Dpi && start != middle,
+                    "Different displays detected but Word did not follow their effective DPI.");
+#endif
                 Key(list, 40, 80, false); // Down once on return
                 WaitFor(() => Selected(last), "Down after returning did not locate the second occurrence.");
             }
@@ -126,6 +153,9 @@ internal static partial class OfficePaneSmoke
                 Require(GetWindowPlacement(owner, ref restored) && restored.Show == originalFrame.Show &&
                     restored.Normal.Equals(originalFrame.Normal), "The private frame placement was not restored.");
             }
+#if REQUIRE_MIXED_DPI
+            Console.WriteLine("PASS measured mixed DPI transition and return");
+#endif
             Console.WriteLine("PASS two displays, docked controls, focus, exact navigation, text, colors and window restoration");
         }
     }

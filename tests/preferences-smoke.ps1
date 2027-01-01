@@ -8,7 +8,7 @@ if ($dir.Name -notmatch '^EsPane[0-9a-f]{16}$' -or $dir.Parent.FullName -ne [IO.
 $storage = Join-Path $dir.FullName 'WordEnhancedSearch\storage.json'
 if (Test-Path -LiteralPath $storage) { throw 'Private data folder must be fresh.' }
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -Path (Join-Path $BinDir 'EnhancedSearchAddIn.dll')
+Add-Type -LiteralPath (Join-Path $BinDir 'EnhancedSearchAddIn.dll')
 $type = [EnhancedSearchAddIn.SearchPaneControl]
 $flags = [Reflection.BindingFlags]'Instance, NonPublic'
 $adapter = [EnhancedSearchAddIn.WordSearchAdapter]::new($null)

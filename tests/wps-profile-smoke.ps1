@@ -2,9 +2,11 @@
 # Exercise the Windows JS installer only inside a new, temporary roaming profile.
 param([string]$PackageRoot = (Split-Path -Parent $PSScriptRoot))
 $ErrorActionPreference = 'Stop'
+# Keep relative paths anchored to the kit even if PowerShell starts in a fallback directory.
+$reference = Split-Path -Parent $PSScriptRoot
+$PackageRoot = [IO.Path]::GetFullPath([IO.Path]::Combine($reference, $PackageRoot))
 $entryPoint = (Resolve-Path -LiteralPath (Join-Path $PackageRoot 'installers\install-wps-js.ps1')).ProviderPath
 if ($PSBoundParameters.ContainsKey('PackageRoot')) {
-    $reference = Split-Path -Parent $PSScriptRoot
     $paths = @('installers\install-wps-js.ps1','installers\wps-files.txt')
     $paths += [IO.File]::ReadAllLines((Join-Path $reference 'installers\wps-files.txt')) | ForEach-Object { "dist\wps-js\EnhancedSearch_1.0.0\$_" }
     foreach ($path in $paths) {

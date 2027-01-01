@@ -1,4 +1,12 @@
 # Shared inputs for local builds, the installer and release packaging.
+function Resolve-EnhancedSearchBuildPath {
+    param([Parameter(Mandatory)][string]$Path)
+    # PowerShell 5.1 can fall back to $PSHOME when the working directory contains
+    # brackets. Keep build arguments relative to the source root in every shell.
+    $base = Split-Path -Parent $PSScriptRoot
+    return [IO.Path]::GetFullPath([IO.Path]::Combine($base, $Path))
+}
+
 function Get-EnhancedSearchVersion {
     param([string]$Expected)
     $source = Join-Path (Split-Path -Parent $PSScriptRoot) 'win-com\ProductInfo.cs'

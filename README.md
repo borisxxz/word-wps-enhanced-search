@@ -41,6 +41,8 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 3. 重开选中的宿主，检查功能区的「增强搜索 / Enhanced Search」。若未出现，先核对该插件的加载状态和组织策略，见下方常见问题。
 4. 使用本版安装器在原目录升级。默认保留自动加载状态、收藏、清洗方案及是否显示卸载入口等选择。需要换目录时，先按下方说明安全卸载。
 
+旧版安装成功后，如果 Word 提示找不到文件，尤其是安装路径含中文、空格、`#` 或 `%` 时，请退出宿主并用本版在原目录重新安装，以修复加载路径。升级会保留已禁用的状态，重开宿主后请检查加载项列表。若向导提示有两个可能的安装目录，先备份并核对原位置，保留两处文件。
+
 > **使用 v1.2.0 的用户请先检查安装目录。** 旧版卸载可能递归删除整个目录及其中的其他文件。如果安装目录混有文档或其他程序，先把重要文件备份到目录外。不要直接运行旧卸载程序。使用带有按文件清单卸载修复的新版安装器在原位置升级，确认版本后再卸载。
 
 ### macOS / Linux 的 WPS 文字
@@ -107,6 +109,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-release.ps1
 
 默认输出为 `dist\release-v1.3.0`。目录已存在时，用 `-OutputDirectory` 指向尚不存在的新目录。传入 `-Version` 只会校验版本是否与源码一致。原生核心的 Cargo 版本和 WPS JS 注册标识独立维护。
 
+`build-release.ps1`、`tests/build-acceptance.ps1` 和 `tests/release-smoke.ps1` 的相对路径参数均以仓库根目录为准。需要在其他位置读写时也可直接传入绝对路径。
+
 若默认工具链没有安装两种目标，可用 `rustup toolchain list` 查看已有工具链。给上面的命令添加 `-RustToolchain` 和对应名称即可仅对这次编译指定工具链，无需切换全局默认版本。
 
 | 位置 | 内容 |
@@ -159,7 +163,9 @@ powershell -ExecutionPolicy Bypass -File .\installers\gui-setup\build-installer.
 
 完成双架构构建后，运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\build-acceptance.ps1` 生成 `dist\EnhancedSearch-acceptance.zip`。加 `-SetupPath` 指定本次构建的 `dist` 下的安装 EXE，即可包含安装器验收。用 `-OutputPath` 指定新 ZIP 路径，旧包不会被覆盖。
 
-按[验收说明](ACCEPTANCE.md)解压到新目录。`-Check Offline` 校验文件、原生架构、偏好和布局。完整包的 `-Check Installer` 与 `-Check Wizard` 在隔离注册表和临时目录中运行，无需安装到日常配置。脚本客户端位数、真实宿主位数、操作系统路径模拟和浏览器检查应分开记录。
+按[验收说明](ACCEPTANCE.md)解压到新目录。`-Check Offline` 校验文件、原生架构、偏好和布局。完整包的 `-Check Installer` 与 `-Check Wizard` 在隔离注册表和临时目录中运行，无需安装到日常配置。`Installer` 从临时安装目录经 CLR 类工厂加载两个 COM 类，另用回调模拟启动。正式安装后的自动加载在独立 Windows 测试用户中验收。
+
+`-Check Displays` 只测量屏幕，`-Check WordScreens` 让真实 Word 的测试窗口在两块屏幕之间往返。两者加 `-RequireMixedDpi` 时要求选到不同 DPI 的双屏，否则停止。两项都保留原系统缩放。脚本客户端位数、真实宿主位数、操作系统路径模拟和浏览器检查应分开记录。
 
 ### WPS JSAPI 高亮与标注验收（开发版）
 
@@ -181,7 +187,7 @@ Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定
 
 直接运行布局检查会加载已构建的 DLL，在当前桌面的屏幕外测试焦点。日常开发建议用下方的 `-HostApp Layout` 命令。它从源码编译临时副本，在独立桌面模拟不同缩放和主题，退出时清理临时目录。两种方式均无需启动 Office 或注册加载项。各轮建议依次运行。
 
-[批量布局检查](tests/pane-scale-matrix.ps1) 在 64 位 Windows 上依次运行 x86 和 x64 进程，两种配色各测五档缩放。可用 `-Architecture x86`、`-Theme Dark` 或 `-ScalePercent 200` 缩小范围。该测试覆盖 WinForms 控件，不能据此判定 32 位 Office 已通过。
+[批量布局检查](tests/pane-scale-matrix.ps1) 在 64 位 Windows 上依次运行 x86 和 x64 进程，两种配色各测五档缩放。每轮还在同一面板中让可用空间按 100% 至 200% 往返变化，检查查询、筛选和键盘焦点。可用 `-Architecture x86`、`-Theme Dark` 或 `-ScalePercent 200` 缩小范围。该测试覆盖 WinForms 控件，不能据此判定 32 位 Office 已通过。
 
 已安装 Microsoft Edge 和 Playwright 时，运行 `node tests/taskpane-smoke.cjs` 可在离线模拟文档上验证 WPS JS 面板。
 

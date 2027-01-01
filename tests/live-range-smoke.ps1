@@ -18,8 +18,9 @@ if ($ExpectedHostArchitecture) {
 }
 if (!$BinDir) { $BinDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\win-com' }
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -Path (Join-Path $BinDir 'EnhancedSearchAddIn.dll')
-if (!('IsolatedDiagnostics' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'isolated-diagnostics.cs') }
+Add-Type -LiteralPath (Join-Path $PSScriptRoot 'isolated-input.cs') -ReferencedAssemblies System.Windows.Forms,System.Drawing
+Add-Type -LiteralPath (Join-Path $BinDir 'EnhancedSearchAddIn.dll')
+if (!('IsolatedDiagnostics' -as [type])) { Add-Type -LiteralPath (Join-Path $PSScriptRoot 'isolated-diagnostics.cs') }
 Initialize-OfficeSmokeWindow
 
 function Assert-RangeCheck($condition, $message) {
@@ -150,12 +151,15 @@ function Test-BodyAndHighlights {
         $flags = [Reflection.BindingFlags]'Instance,NonPublic'
         $pane.GetType().GetField('_adapter', $flags).SetValue($pane, $adapter)
         $editor = $pane.GetType().GetField('_txtQuery', $flags).GetValue($pane)
-        $esc = [Windows.Forms.Message]::Create($editor.Handle, 0x100, [IntPtr]27, [IntPtr]0)
-        Assert-RangeCheck (!$editor.PreProcessMessage([ref]$esc) -and $a.Range(2, 4).HighlightColorIndex -eq 7) 'Esc was consumed in B with highlights only in A.'
+        Assert-RangeCheck (![IsolatedInput]::Escape($editor,$false) -and $a.Range(2, 4).HighlightColorIndex -eq 7) 'Esc was consumed in B with highlights only in A.'
         Switch-TestDocument $a
-        Assert-RangeCheck ($editor.PreProcessMessage([ref]$esc) -and $a.Range(2, 4).HighlightColorIndex -eq 4 -and
-            $b.Range(2, 4).HighlightColorIndex -eq 3) 'Esc did not restore A independently.'
-        Assert-RangeCheck (!$editor.PreProcessMessage([ref]$esc)) 'Esc still handled after both highlights were cleared.'
+        Assert-RangeCheck (![IsolatedInput]::Escape($editor,$true) -and $a.Range(2, 4).HighlightColorIndex -eq 7) 'Ctrl+Esc cleared a highlight.'
+        $handled = [IsolatedInput]::Escape($editor,$false)
+        $colorA = $a.Range(2, 4).HighlightColorIndex
+        $colorB = $b.Range(2, 4).HighlightColorIndex
+        Assert-RangeCheck ($handled -and $colorA -eq 4 -and $colorB -eq 3) "Esc restore failed, handled=$handled A=$colorA B=$colorB."
+        Assert-RangeCheck (![IsolatedInput]::Escape($editor,$false)) 'Esc still handled after both highlights were cleared.'
+        Write-Host "[$HostApp] PASS Ctrl+Esc preserved highlights, plain Esc restored only A, A=$colorA B=$colorB"
     } finally { $pane.Dispose() }
     Write-Host "[$HostApp] PASS same-name switch, previous scan, mixed colors, independent highlights and pane Esc"
 }

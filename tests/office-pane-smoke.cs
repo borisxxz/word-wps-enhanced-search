@@ -102,7 +102,8 @@ internal static partial class OfficePaneSmoke
         {
             var name = AssemblyName.GetAssemblyName(dll);
             assembly = name.FullName;
-            codeBase = new Uri(dll).AbsoluteUri;
+            // Use the unescaped .NET Framework CodeBase, as the installer does.
+            codeBase = name.CodeBase;
             ProgId = name.Name;
             Require(Regex.IsMatch(ProgId, "^EsPane[0-9a-f]{16}$"), "Invalid test ID.");
         }
@@ -309,14 +310,17 @@ internal static partial class OfficePaneSmoke
             return result;
         }
 
-        void ShowWordPane()
+        long ShowWordPane(Stopwatch elapsed)
         {
             var root = AutomationElement.FromHandle(owner);
             Require(root.Current.ProcessId == pid, "Wrong Word window.");
             var tab = Find(root, "增强搜索");
             ((SelectionItemPattern)tab.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
             var button = Find(root, "增强搜索面板");
-            ((InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            var action = (InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern);
+            long start = elapsed.ElapsedMilliseconds;
+            action.Invoke();
+            return start;
         }
 
         bool Selected(int start)
@@ -372,15 +376,20 @@ internal static partial class OfficePaneSmoke
             doc.Range(last, last + term.Length).Select();
             var opened = Stopwatch.StartNew();
             long ribbonMs = -1;
+            long invokeMs = -1;
             try
             {
                 if (wps) ToggleWpsPane(owner, pid);
-                else ShowWordPane();
+                else invokeMs = ShowWordPane(opened);
                 ribbonMs = opened.ElapsedMilliseconds;
 
                 // Let the add-in focus the editor. Never repair a missed initial focus before Enter.
                 WaitFor(() => ClassName(Focus()).Contains(".EDIT."), "No editor focused after opening the ribbon pane.");
-                Console.WriteLine("Ribbon command returned at {0} ms, editor focus observed at {1} ms", ribbonMs, opened.ElapsedMilliseconds);
+                long focusMs = opened.ElapsedMilliseconds;
+                Console.WriteLine("Ribbon command returned at {0} ms, editor focus observed at {1} ms (including UI automation)", ribbonMs, focusMs);
+                if (!wps)
+                    Console.WriteLine("Word ribbon lookup and tab selection {0} ms, button invocation to observed focus {1} ms",
+                        invokeMs, focusMs - invokeMs);
                 query = AutomationElement.FromHandle(Focus());
                 Require(query.Current.Name == "Search Query" && Query == Focus(), "Wrong initial focus.");
                 WaitFor(() => QuerySelected(term), "Expected the document selection to fill the query and be fully selected.");

@@ -12,24 +12,25 @@ $dllPath = Join-Path $bin 'EnhancedSearchAddIn.dll'
 if (!$AdapterOnly) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes\CLSID\{A1E45D10-6C2B-4B9E-9A11-5E80D2010001}\InprocServer32')
     if (!$key) { throw 'No matching per-user installation. No Office host started.' }
-    try { $location = [Uri]$key.GetValue('CodeBase') } finally { $key.Dispose() }
-    if (!$location -or !$location.IsFile -or $location.IsUnc) { throw 'Expected a local installation path.' }
-    $installed = Split-Path -Parent $location.LocalPath
-    if ((Split-Path -Leaf $location.LocalPath) -ne 'EnhancedSearchAddIn.dll') { throw 'Unexpected COM library.' }
+    try { $codeBase = [string]$key.GetValue('CodeBase') } finally { $key.Dispose() }
+    if ($codeBase -notmatch '^file:///[A-Za-z]:/') { throw 'Expected a local installation path.' }
+    # Read exactly what the CLR resolves, without treating '#' or '%20' as URL syntax.
+    $dllPath = $codeBase.Substring(8).Replace('/','\')
+    $installed = [IO.Path]::GetDirectoryName($dllPath)
+    if ([IO.Path]::GetFileName($dllPath) -ne 'EnhancedSearchAddIn.dll') { throw 'Unexpected COM library.' }
     foreach ($relative in 'EnhancedSearchAddIn.dll',"native\$arch\enhanced_search_core.dll") {
         if ((Get-FileHash -LiteralPath (Join-Path $installed $relative)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $bin $relative)).Hash) {
             throw "Installed file differs from the acceptance kit: $relative"
         }
     }
-    $dllPath = $location.LocalPath
     $info = Get-OfficeHostImage -HostApp $HostApp
     if ($info.Architecture -ne $arch) { throw "Use $($info.Architecture) Windows PowerShell to match $HostApp." }
     Write-Host "PASS registered DLL and $arch native core match this build"
 }
 Initialize-OfficeSmokeWindow
 Add-Type -AssemblyName System.Web.Extensions
-Add-Type -Path $dllPath
-Add-Type -Path (Join-Path $PSScriptRoot 'isolated-diagnostics.cs')
+Add-Type -LiteralPath $dllPath
+Add-Type -LiteralPath (Join-Path $PSScriptRoot 'isolated-diagnostics.cs')
 
 $jsSer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
 $jsSer.MaxJsonLength = 64 * 1024 * 1024

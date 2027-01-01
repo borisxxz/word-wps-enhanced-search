@@ -1015,10 +1015,14 @@ namespace PluginSetup
                 }
             }
 
-            using (var form = new SetupWizardForm(uninstall, customDir))
+            SetupWizardForm wizard;
+            try { wizard = new SetupWizardForm(uninstall, customDir); }
+            catch (IOException ex)
             {
-                Application.Run(form);
+                MessageBox.Show(ex.Message, SetupConfig.FriendlyName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 1;
             }
+            using (wizard) Application.Run(wizard);
             return 0;
         }
     }

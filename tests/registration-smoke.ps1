@@ -1,9 +1,11 @@
-#Requires -PSEdition Desktop
-# Keep process-scoped HKCU redirection in a fresh Windows PowerShell child.
+#Requires -Version 5.1
+# Keep process-scoped HKCU redirection in a fresh child of the same PowerShell edition.
 param([switch]$Worker)
 $ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw 'Windows only.' }
 if (!$Worker) {
-    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -Worker
+    $exe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
+    & (Join-Path $PSHOME $exe) -NoProfile -STA -ExecutionPolicy Bypass -File $PSCommandPath -Worker
     if ($LASTEXITCODE) { throw 'Script registration test failed.' }
     return
 }
@@ -31,6 +33,13 @@ try {
     $keep = @((Join-Path $data 'other.txt'), (Join-Path $logs 'other.log'), (Join-Path $logs 'addin.log.3'))
     foreach ($path in ($purge + $keep)) { [IO.File]::WriteAllText($path,'sample') }
 
+    $binary = Join-Path $dir ('COM ' + [char]0x4e2d + [char]0x6587 + ' #1 100% %20')
+    foreach ($namePart in 'EnhancedSearchAddIn.dll','native\x86\enhanced_search_core.dll','native\x64\enhanced_search_core.dll') {
+        $from = Join-Path (Join-Path $testRoot 'dist\win-com') $namePart
+        $to = Join-Path $binary $namePart
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+        [IO.File]::Copy($from, $to)
+    }
     [RegistrationWorker]::Run([Action]{
         $user = [Microsoft.Win32.Registry]::CurrentUser
         $token = $user.GetValue('EsInstallerTestOwner')
@@ -49,16 +58,23 @@ try {
             try { $key.SetValue('Other.Connect', 'must keep even text containing ' + $prog) }
             finally { $key.Dispose() }
         }
-        & $install
+        & $install -DistDir $binary
         $key = $user.OpenSubKey($word,$true)
         try {
             if ($key.GetValue('LoadBehavior') -ne 3) { throw 'Startup not registered.' }
             $key.SetValue('LoadBehavior',2)
         } finally { $key.Dispose() }
-        & $install
+        & $install -DistDir $binary
         $key = $user.OpenSubKey($word)
         try { if ($key.GetValue('LoadBehavior') -ne 2) { throw 'Disabled state changed.' } }
         finally { $key.Dispose() }
+        $expected = 'file:///' + (Join-Path $binary 'EnhancedSearchAddIn.dll').Replace('\','/')
+        foreach ($id in '1','2') {
+            $ip = $user.OpenSubKey("Software\Classes\CLSID\{A1E45D10-6C2B-4B9E-9A11-5E80D201000$id}\InprocServer32")
+            try { if (!$ip -or $ip.GetValue('CodeBase') -cne $expected) { throw 'Wrong script CodeBase.' } }
+            finally { if ($ip) { $ip.Dispose() } }
+        }
+        Write-Host 'PASS literal script CodeBase for both classes with space, Unicode, # and %20'
         foreach ($list in $lists) {
             $key = $user.OpenSubKey($list)
             try { if ($null -eq $key.GetValue($prog)) { throw 'Missing WPS entry.' } }

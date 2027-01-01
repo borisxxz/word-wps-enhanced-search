@@ -9,7 +9,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $version = Get-EnhancedSearchVersion
 $tag = "v$version"
-$release = (Get-Item -LiteralPath $Directory -Force).FullName
+$release = (Get-Item -LiteralPath (Resolve-EnhancedSearchBuildPath $Directory) -Force).FullName
 $setup = "WordEnhancedSearch-Setup-$tag.exe"
 $wps = "WordEnhancedSearch-WPS-JS-$tag.zip"
 $kit = "WordEnhancedSearch-Acceptance-$tag.zip"
@@ -89,14 +89,16 @@ $id = 'es_release_test_' + [guid]::NewGuid().ToString('N')
 $work = (New-Item -ItemType Directory -Path (Join-Path $temp $id)).FullName
 try {
     $js = Join-Path $work 'WPS JS'
-    $acceptance = Join-Path $work 'test kit'
+    $acceptance = Join-Path $work 'test kit [QA] #1 %20'
     Expand-LocalPackage (Join-Path $release $wps) $js 'SHA256SUMS.txt'
     Expand-LocalPackage (Join-Path $qa $kit) $acceptance 'ACCEPTANCE.sha256'
     if ((Get-FileHash -LiteralPath (Join-Path $acceptance "dist\$setup")).Hash -ne (Get-FileHash -LiteralPath $exe).Hash) {
         throw 'Acceptance kit setup differs from release EXE.'
     }
-    & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'wps-profile-smoke.ps1') -PackageRoot $js
+    & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $acceptance 'tests\wps-profile-smoke.ps1') -PackageRoot '..\WPS JS'
     if ($LASTEXITCODE) { throw 'WPS distribution profile test failed.' }
+    & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $acceptance 'tests\native-arch-smoke.ps1') -RequireX86
+    if ($LASTEXITCODE) { throw 'Native tests from the extracted acceptance kit failed.' }
     & $desktop -NoProfile -STA -ExecutionPolicy Bypass -File (Join-Path $acceptance 'tests\run-acceptance.ps1') -Check Installer
     if ($LASTEXITCODE) { throw 'Packaged installer tests failed.' }
 } finally {

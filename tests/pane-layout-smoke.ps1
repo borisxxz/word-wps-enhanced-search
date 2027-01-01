@@ -6,6 +6,7 @@ param(
 # No COM host, real document, account, installation or persisted settings required.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -LiteralPath (Join-Path $PSScriptRoot 'isolated-input.cs') -ReferencedAssemblies System.Windows.Forms,System.Drawing
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -40,14 +41,6 @@ public static class PaneScrollStyle {
         return SetWindowPos(window, IntPtr.Zero, 0, 0, w, h, 0x02 | 0x04 | 0x10);
     }
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
-    [DllImport("user32.dll", EntryPoint="SendMessageW")]
-    private static extern IntPtr SendMessage(IntPtr window, int msg, IntPtr key, IntPtr data);
-    public static void Arrow(IntPtr window, bool down) {
-        int key = down ? 40 : 38;
-        int data = ((down ? 80 : 72) << 16) | (1 << 24) | 1;
-        SendMessage(window, 0x100, (IntPtr)key, (IntPtr)data);
-        SendMessage(window, 0x101, (IntPtr)key, (IntPtr)(data - 1073741824));
-    }
     public static uint Dpi(IntPtr window) {
         try { return GetDpiForWindow(window); }
         catch (EntryPointNotFoundException) { return 0; }
@@ -364,6 +357,53 @@ try {
         }
         Write-LayoutResult "PASS expanded macros, options, formats and focus at $size in both languages"
     }
+    # A system-aware Office child can keep the same DPI while the physical space allocated
+    # to it changes. Model the client area of a fixed 480 x 720 pixel slot at each target
+    # scale, with the pane's configured scale for its own coordinates. Never change OS DPI.
+    $queryHandle = $query.Handle
+    $listHandle = $results.Handle
+    $startDpi = [PaneScrollStyle]::Dpi($pane.Handle)
+    foreach ($zh in $true,$false) {
+        $type.GetField('_isZh',$flags).SetValue($pane,$zh)
+        [void]$type.GetMethod('ApplyLanguage',$flags).Invoke($pane,@($false))
+        $query.Text = 'round trip'
+        $pane.FocusSearchInput()
+        [void]$results.Items.Add('first')
+        [void]$results.Items.Add('second')
+        (Get-PaneField '_lblEmptyResults').Visible = $false
+        if (!$results.Focus()) { throw 'Cannot focus the result list before simulated display changes' }
+        $results.Items[1].Focused = $true
+        $results.Items[1].Selected = $true
+        $index = 1
+        foreach ($target in 100,125,150,175,200,175,150,125,100) {
+            $width = [int](480 * $scale * 100 / $target)
+            $height = [int](720 * $scale * 100 / $target)
+            $size = "$width x $height px, simulated viewport $target%"
+            if (![PaneScrollStyle]::Resize($hostForm.Handle,$width,$height)) { throw "Resize failed at $size" }
+            [Windows.Forms.Application]::DoEvents()
+            if ($pane.ClientSize.Width -ne $width -or $pane.ClientSize.Height -ne $height -or
+                [PaneScrollStyle]::Dpi($pane.Handle) -ne $startDpi -or
+                $query.Handle -ne $queryHandle -or $results.Handle -ne $listHandle -or
+                !$results.Focused -or $results.SelectedIndices.Count -ne 1 -or
+                $results.SelectedIndices[0] -ne $index -or $results.FocusedItem.Index -ne $index -or
+                $query.Text -ne 'round trip' -or $style.Text -ne 'Draft style' -or $underline.SelectedIndex -ne 2) {
+                throw "Lost bounds, pane state, filters, selection or focus at $size, Chinese=$zh"
+            }
+            Assert-FocusedQuery
+            Assert-InView $results 'Results in simulated viewport'
+            Assert-ListFits $results 'Search list in simulated viewport'
+            if ($scroll.HorizontalScroll.Visible) { throw "Unexpected horizontal scroll at $size" }
+            $index = 1 - $index
+            [IsolatedInput]::Arrow($results.Handle,($index -eq 1))
+            if ($results.SelectedIndices[0] -ne $index -or $results.FocusedItem.Index -ne $index) {
+                throw "First arrow failed at $size, Chinese=$zh"
+            }
+        }
+        $results.Items.Clear()
+        (Get-PaneField '_lblEmptyResults').Visible = $true
+        $query.Clear()
+        Write-LayoutResult "PASS same pane through 9 simulated viewport steps 100-200-100%, first arrows, filters and focus, Chinese=$zh, window DPI=$startDpi"
+    }
     $tabs[1].PerformClick()
     $profile = $type.GetField('_txtProfileName', $flags).GetValue($pane)
     $profile.Text = 'Draft'
@@ -407,7 +447,7 @@ try {
         $prior = $results.SelectedIndices[0]
         if ($prior -ne $step[1]) { $results.Items[$prior].Focused = $false }
         $modifiers = [Windows.Forms.Control]::ModifierKeys
-        [PaneScrollStyle]::Arrow($results.Handle,$step[0])
+        [IsolatedInput]::Arrow($results.Handle,$step[0])
         if ($results.SelectedIndices.Count -ne 1 -or $results.SelectedIndices[0] -ne $step[1] -or
             $results.FocusedItem.Index -ne $step[1]) {
             throw "Arrow down=$($step[0]) modifiers=$modifiers from $prior expected row $($step[1]), selected $($results.SelectedIndices[0]), focused $($results.FocusedItem.Index)"
