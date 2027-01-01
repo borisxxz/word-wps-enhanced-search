@@ -214,7 +214,7 @@ internal static partial class OfficePaneSmoke
         return AccessibleObjectFromWindow(child, 0xfffffff0, ref dispatch, out window) == 0 ? window : null;
     }
 
-    sealed class Pane
+    sealed partial class Pane
     {
         readonly IntPtr owner, window;
         readonly int pid;
@@ -349,6 +349,9 @@ internal static partial class OfficePaneSmoke
                 doc.ActiveWindow.VerticalPercentScrolled);
         }
 
+        // Implemented only by the optional two-monitor Word test.
+        partial void CheckMonitors(string term);
+
         public Pane(object document, int processId, bool wps, bool first)
         {
             doc = document;
@@ -403,6 +406,7 @@ internal static partial class OfficePaneSmoke
                     WaitFor(() => (int)doc.ActiveWindow.VerticalPercentScrolled > top, "Window did not scroll to the last match.");
                     Console.WriteLine("PASS document scrolled from {0}% to {1}% for the second match at {2}",
                         top, doc.ActiveWindow.VerticalPercentScrolled, last);
+                    CheckMonitors(term);
                 }
                 Console.WriteLine("PASS docked focus, selection, Enter and navigation (window {0})", window);
             }

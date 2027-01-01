@@ -295,6 +295,7 @@ namespace EnhancedSearchAddIn
         // Page 0: Search & Replace
         private SplitContainer _splitSearch;
         private Panel _searchScroll;
+        private int? _queryScrollY;
         private TableLayoutPanel _searchStack;
         private ComboBox _cboMode, _cboTemplates, _cboSaved, _cboFuzzyDist, _cboHlColor;
         private TextBox _txtQuery, _txtReplace;
@@ -542,11 +543,18 @@ namespace EnhancedSearchAddIn
         private bool SelectSearchText(TextBox field)
         {
             if (!field.Focus()) return false;
-            // Scrolling the filters with the mouse can leave this field focused but off-screen.
-            _searchScroll.ScrollControlIntoView(field);
+            RevealSearchField(field);
             if (_pages[0].VerticalScroll.Visible) _pages[0].ScrollControlIntoView(field);
             field.SelectAll();
             return true;
+        }
+
+        private void RevealSearchField(TextBox field)
+        {
+            _queryScrollY = null;
+            if (field == _txtQuery) _searchScroll.ScrollControlIntoView(_btnToggleMacros.Parent);
+            _searchScroll.ScrollControlIntoView(field);
+            if (field == _txtQuery) _queryScrollY = _searchScroll.AutoScrollPosition.Y;
         }
 
         public void FocusSearchInput()
@@ -1441,6 +1449,7 @@ namespace EnhancedSearchAddIn
             _btnToggleMacros.Dock = DockStyle.None; _btnToggleMacros.AutoSize = true; _btnToggleMacros.Margin = Padding.Empty;
             qHdr.Controls.Add(_btnOpenRegexRef, 1, 0);
             qHdr.Controls.Add(_btnToggleMacros, 2, 0);
+            int queryToolsHeight = Math.Max(S(28), _lineH + S(10));
             qHdr.SizeChanged += (s, e) =>
             {
                 bool wrap = qHdr.ClientSize.Width < S(235);
@@ -1448,7 +1457,7 @@ namespace EnhancedSearchAddIn
                 if (wrap == (qHdr.GetColumnSpan(queryLabel) == 3)) return;
                 qHdr.SuspendLayout();
                 qHdr.SetColumnSpan(queryLabel, wrap ? 3 : 1);
-                qHdr.RowStyles[1].Height = wrap ? Math.Max(S(28), _lineH + S(10)) : 0;
+                qHdr.RowStyles[1].Height = wrap ? queryToolsHeight : 0;
                 qHdr.ColumnStyles[0].Width = wrap ? 0F : 100F;
                 for (int i = 1; i <= 2; i++)
                 {
@@ -1463,7 +1472,8 @@ namespace EnhancedSearchAddIn
             AddStackRow(c1, qHdr);
 
             // Query input with clickable placeholder overlay (multiline TextBox doesn't support EM_SETCUEBANNER)
-            var qWrap = new Panel { Dock = DockStyle.Fill, Height = Math.Max(S(50), _lineH * 2 + S(14)), Margin = SP(0, 2, 0, 3) };
+            int queryHeight = Math.Max(S(50), _lineH * 2 + S(14));
+            var qWrap = new Panel { Dock = DockStyle.Fill, Height = queryHeight, Margin = SP(0, 2, 0, 3) };
             _txtQuery = new TextBox
             {
                 Multiline = true,
@@ -1484,11 +1494,15 @@ namespace EnhancedSearchAddIn
                 Cursor = Cursors.IBeam
             };
             _lblQueryPlaceholder.Click += (s, e) => { if (_txtQuery.Enabled) _txtQuery.Focus(); };
-            _txtQuery.SizeChanged += (s, e) =>
+            EventHandler fitPlaceholder = (s, e) =>
             {
-                if (_lblQueryPlaceholder != null && !_lblQueryPlaceholder.IsDisposed)
-                    _lblQueryPlaceholder.MaximumSize = new Size(Math.Max(1, _txtQuery.ClientSize.Width - S(12)), 0);
+                if (_lblQueryPlaceholder.IsDisposed) return;
+                _lblQueryPlaceholder.MaximumSize = new Size(Math.Max(1, _txtQuery.ClientSize.Width - S(12)), 0);
+                int spare = _txtQuery.ClientSize.Height - _lblQueryPlaceholder.Height;
+                _lblQueryPlaceholder.Top = Math.Max(0, Math.Min(S(4), spare / 2));
             };
+            _txtQuery.SizeChanged += fitPlaceholder;
+            _lblQueryPlaceholder.SizeChanged += fitPlaceholder;
             _txtQuery.TextChanged += (s, e) =>
             {
                 _lblQueryPlaceholder.Visible = string.IsNullOrEmpty(_txtQuery.Text) && _txtQuery.Enabled;
@@ -1512,6 +1526,30 @@ namespace EnhancedSearchAddIn
             _txtQuery.Controls.Add(_lblQueryPlaceholder);
             qWrap.Controls.Add(_txtQuery);
             AddStackRow(c1, qWrap);
+            string queryKey = queryLabel.Text;
+            Action fitQuery = () =>
+            {
+                // On a short pane the keyboard hint can wrap to three lines beside the buttons.
+                int room = _searchScroll.ClientSize.Height - qHdr.Margin.Bottom - qWrap.Margin.Top;
+                bool brief = room < queryHeight + queryLabel.Margin.Vertical + 3 * queryLabel.Font.Height;
+                string full = _isZh ? queryKey : ZhToEnMap[queryKey];
+                queryLabel.Text = brief ? (_isZh ? "查找表达式" : "Query") : full;
+                queryLabel.AccessibleName = full;
+                _toolTip.SetToolTip(queryLabel, brief ? full : null);
+                room -= queryToolsHeight;
+                int height = Math.Max(_txtQuery.Font.Height * 2 + 2, Math.Min(queryHeight, room));
+                if (qWrap.Height != height) qWrap.Height = height;
+            };
+            _searchScroll.ClientSizeChanged += (s, e) =>
+            {
+                // After a frame resize, keep the query visible without taking focus from
+                // the list. A scroll away from the last explicit reveal takes precedence.
+                bool keepQuery = _queryScrollY == _searchScroll.AutoScrollPosition.Y &&
+                    _txtQuery.CanFocus && (_txtQuery.Focused || (_lvResults != null && _lvResults.Focused));
+                fitQuery();
+                if (keepQuery) RevealSearchField(_txtQuery);
+            };
+            _captionUpdates.Add(fitQuery);
 
             // Mode-aware 1-click quick-try examples strip (instant discoverability!)
             _pnlQuickExamples = new FlowLayoutPanel
@@ -1874,14 +1912,20 @@ namespace EnhancedSearchAddIn
             };
             _lvResults.KeyDown += (s, e) =>
             {
-                if (e.KeyData == Keys.Down || e.KeyData == Keys.Up)
+                if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)
                 {
-                    DiagLog.Startup("result arrow=" + e.KeyCode + " focused row=" +
+                    DiagLog.Startup("result arrow=" + e.KeyData + " focused row=" +
                         (_lvResults.FocusedItem == null ? -1 : _lvResults.FocusedItem.Index));
-                    // A native list with no caret consumes the first arrow to select row zero.
-                    // Restore its starting point and leave movement and boundaries to the list.
-                    if (_lvResults.FocusedItem == null && _lvResults.SelectedItems.Count == 1)
-                        _lvResults.SelectedItems[0].Focused = true;
+                    // When the list has lost its caret, native handling can consume the first
+                    // arrow just restoring row zero. Move once from the actual selection.
+                    if (e.Modifiers == Keys.None && _lvResults.FocusedItem == null && _lvResults.SelectedIndices.Count == 1)
+                    {
+                        e.SuppressKeyPress = true;
+                        int index = _lvResults.SelectedIndices[0];
+                        int next = index + (e.KeyCode == Keys.Down ? 1 : -1);
+                        if (next >= 0 && next < _lvResults.Items.Count) SelectMatchRow(next);
+                        else _lvResults.Items[index].Focused = true;
+                    }
                 }
                 if (e.KeyCode == Keys.Enter && _lvResults.SelectedIndices.Count > 0)
                 {

@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('Word', 'WPS', 'Layout')][string]$HostApp,
     [switch]$AllowTemporaryWpsEntry,
     [switch]$TraceStartup,
+    [switch]$CrossScreen,
     [ValidatePattern('\A[0-9a-f]{16}\z')][string]$TestId = [guid]::NewGuid().ToString('N').Substring(0, 16),
     [ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System',
     [ValidateSet(0, 100, 125, 150, 175, 200)][int]$ScalePercent = 0
@@ -13,6 +14,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if ($CrossScreen -and $HostApp -ne 'Word') { throw 'Use -HostApp Word for -CrossScreen.' }
 if ($HostApp -eq 'WPS') {
     if (!$AllowTemporaryWpsEntry) { throw 'WPS needs explicit permission via -AllowTemporaryWpsEntry for one temporary AddinsWL value.' }
     $clsid = (Get-Item -LiteralPath 'Registry::HKEY_CLASSES_ROOT\KWPS.Application\CLSID').GetValue('')
@@ -103,6 +105,9 @@ try {
     Write-Host "$HostApp $arch $((Get-Item -LiteralPath $hostExe).VersionInfo.FileVersion) test $name (theme $Theme, scale $ScalePercent, 0 means system)"
     $driver = Join-Path $dir 'PaneSmoke.exe'
     $tests = @('office-pane-smoke.cs', 'wps-pane-smoke.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+    if ($CrossScreen) {
+        $tests += '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', (Join-Path $PSScriptRoot 'word-monitor-smoke.cs')
+    }
     & (Join-Path $framework 'csc.exe') /nologo /codepage:65001 /target:exe "/platform:$arch" "/out:$driver" `
         /reference:System.dll /reference:System.Core.dll /reference:Microsoft.CSharp.dll `
         "/reference:$framework\WPF\WindowsBase.dll" "/reference:$framework\WPF\UIAutomationClient.dll" `

@@ -88,7 +88,7 @@ function Assert-InView([Windows.Forms.Control]$control, [string]$name) {
     $area = $control.RectangleToScreen($control.ClientRectangle)
     for ($parent = $control.Parent; $parent; $parent = $parent.Parent) {
         if (!$parent.RectangleToScreen($parent.ClientRectangle).Contains($area)) {
-            throw "$name is clipped by $($parent.GetType().Name) at $size, Chinese=$zh"
+            throw "$name ($area) is clipped by $($parent.GetType().Name) ($($parent.RectangleToScreen($parent.ClientRectangle))) at $size, Chinese=$zh"
         }
     }
 }
@@ -126,6 +126,23 @@ function Assert-Hint([string]$field, [string]$pattern) {
     if ($label.AccessibleName -ne $label.Text -and
         ((Get-PaneField '_toolTip').GetToolTip($label) -ne $label.AccessibleName -or !$label.AccessibleName)) {
         throw "Missing full text for $field at $size"
+    }
+}
+function Assert-FocusedQuery {
+    Assert-InView $query 'Focused query'
+    Assert-InView $queryButtons[1] 'Regex reference beside focused query'
+    Assert-InView $queryButtons[2] 'Macro toggle beside focused query'
+    if ($query.ClientSize.Height -lt 2 * $query.Font.Height) { throw 'Query must keep two input lines' }
+    $header = $queryButtons[1].Parent
+    $caption = $header.GetControlFromPosition(0,0)
+    if ($header.GetColumnSpan($caption) -eq 1) { Assert-InView $caption 'Query caption' }
+    if ($caption.AccessibleName -notmatch 'Enter.+Alt' -or ($caption.Text -ne $caption.AccessibleName -and
+        (Get-PaneField '_toolTip').GetToolTip($caption) -ne $caption.AccessibleName)) {
+        throw "Missing full query shortcut hint at $size, Chinese=$zh"
+    }
+    $hint = Get-PaneField '_lblQueryPlaceholder'
+    if (!$query.Text -and (!$hint.Visible -or !$hint.Parent.ClientRectangle.Contains($hint.Bounds))) {
+        throw "Query placeholder $($hint.Bounds) is clipped at $size, Chinese=$zh, client=$($query.ClientRectangle)"
     }
 }
 function Assert-ExpandedFilters {
@@ -285,12 +302,8 @@ try {
             $query.Text = 'test'
             $pane.FocusSearchInput()
             if (!$query.Focused -or $query.SelectedText -ne 'test' -or $retry.Enabled) { throw 'Expected immediate query focus and select-all' }
-            Assert-InView $query 'Focused query'
             $query.Clear()
-            $hint = Get-PaneField '_lblQueryPlaceholder'
-            if (!$hint.Visible -or !$hint.Parent.ClientRectangle.Contains($hint.Bounds)) {
-                throw "Query placeholder is clipped at $size, Chinese=$zh"
-            }
+            Assert-FocusedQuery
             if ($env:SEARCH_SCREENSHOTS) {
                 $bmp = [Drawing.Bitmap]::new($pane.Width,$pane.Height)
                 try {
@@ -301,14 +314,32 @@ try {
             Write-LayoutResult "PASS size=$size Chinese=$zh"
         }
     }
+    # Shrinking Word should keep an already visible query in view during results navigation.
+    # If the user scrolled to other settings instead, preserve that choice.
+    $scroll = Get-PaneField '_searchScroll'
+    $results = Get-PaneField '_lvResults'
+    foreach ($manual in $false,$true) {
+        if (![PaneScrollStyle]::Resize($hostForm.Handle, 400*$scale, 480*$scale)) { throw 'Cannot expand test window' }
+        $pane.FocusSearchInput()
+        if (!$results.Focus()) { throw 'Cannot focus results before resizing' }
+        if ($manual) { $scroll.AutoScrollPosition = [Drawing.Point]::new(0, $scroll.DisplayRectangle.Height) }
+        $size = '400x350'
+        if (![PaneScrollStyle]::Resize($hostForm.Handle, 400*$scale, 350*$scale)) { throw 'Cannot shrink test window' }
+        [Windows.Forms.Application]::DoEvents()
+        if (!$results.Focused) { throw 'Window resize stole the result list focus' }
+        if (!$manual) { Assert-FocusedQuery }
+        elseif ($query.PointToScreen([Drawing.Point]::Empty).Y -ge $scroll.PointToScreen([Drawing.Point]::Empty).Y) {
+            throw 'Resize overrode a deliberate scroll away from the query'
+        }
+    }
+    Write-LayoutResult 'PASS query visibility, result focus and manual scroll after window shrink'
     # Keep all groups open while resizing. Narrow mode must retain values, focus and tab order.
     foreach ($id in '_btnToggleMacros','_btnToggleOpts','_btnToggleFmt') { (Get-PaneField $id).PerformClick() }
-    $scroll = Get-PaneField '_searchScroll'
     $underline = Get-PaneField '_cboFmtUnderline'
     $underline.SelectedIndex = 2
     $style = Get-PaneField '_txtFmtStyle'
     $style.Text = 'Draft style'
-    foreach ($size in '240x360','480x720','320x320') {
+    foreach ($size in '240x360','480x720','320x320','300x300','320x300','400x300') {
         $width,$height = $size.Split('x')
         [void]$style.Focus()
         if (![PaneScrollStyle]::Resize($hostForm.Handle, ([int]$width*$scale), ([int]$height*$scale)) -or !$style.Focused) {
@@ -328,6 +359,7 @@ try {
                     throw "Focus shortcut failed for $key"
                 }
                 Assert-InView $field $key
+                if ($key -eq 'Control,F') { Assert-FocusedQuery }
             }
         }
         Write-LayoutResult "PASS expanded macros, options, formats and focus at $size in both languages"
@@ -372,10 +404,13 @@ try {
     $results.Items[0].Focused = $false
     if ($results.FocusedItem -or $results.SelectedIndices[0] -ne 0) { throw 'Invalid list focus fixture' }
     foreach ($step in @(@($true,1),@($true,1),@($false,0),@($false,0))) {
+        $prior = $results.SelectedIndices[0]
+        if ($prior -ne $step[1]) { $results.Items[$prior].Focused = $false }
+        $modifiers = [Windows.Forms.Control]::ModifierKeys
         [PaneScrollStyle]::Arrow($results.Handle,$step[0])
         if ($results.SelectedIndices.Count -ne 1 -or $results.SelectedIndices[0] -ne $step[1] -or
             $results.FocusedItem.Index -ne $step[1]) {
-            throw "Arrow down=$($step[0]) expected row $($step[1]), selected $($results.SelectedIndices[0]), focused $($results.FocusedItem.Index)"
+            throw "Arrow down=$($step[0]) modifiers=$modifiers from $prior expected row $($step[1]), selected $($results.SelectedIndices[0]), focused $($results.FocusedItem.Index)"
         }
     }
     foreach ($step in @(@('Shift, F3',1),@('F3',0))) {

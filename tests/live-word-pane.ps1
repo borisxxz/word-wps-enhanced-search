@@ -4,6 +4,7 @@
 [CmdletBinding()]
 param(
     [switch]$TraceStartup,
+    [switch]$CrossScreen,
     [ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System',
     [ValidateSet(0, 100, 125, 150, 175, 200)][int]$ScalePercent = 0
 )
