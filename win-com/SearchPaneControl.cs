@@ -113,6 +113,7 @@ namespace EnhancedSearchAddIn
         private readonly List<string> _searchHistory = new List<string>();
         private readonly List<Dictionary<string, object>> _templateDefs = new List<Dictionary<string, object>>();
         private readonly List<Label> _wrapLabels = new List<Label>();
+        private readonly List<Action> _captionUpdates = new List<Action>();
         private readonly List<Image> _ownedImages = new List<Image>();
 
         // Cached disposable GDI resources (zero GDI leaks!)
@@ -280,6 +281,7 @@ namespace EnhancedSearchAddIn
 
         // Header & Navigation
         private Label _lblTitle, _lblStatus;
+        private bool _showReadyHint = true;
         private Button _btnLang, _btnOpenLog;
         private Button[] _navBtns;
         private Panel[] _navIndicators;
@@ -290,6 +292,8 @@ namespace EnhancedSearchAddIn
 
         // Page 0: Search & Replace
         private SplitContainer _splitSearch;
+        private Panel _searchScroll;
+        private TableLayoutPanel _searchStack;
         private ComboBox _cboMode, _cboTemplates, _cboSaved, _cboFuzzyDist, _cboHlColor;
         private TextBox _txtQuery, _txtReplace;
         private Label _lblQueryHint, _lblQueryPlaceholder, _lblFuzzyDist, _lblEmptyResults;
@@ -526,6 +530,16 @@ namespace EnhancedSearchAddIn
             else SelectPage(idx);
         }
 
+        private bool SelectSearchText(TextBox field)
+        {
+            if (!field.Focus()) return false;
+            // Scrolling the filters with the mouse can leave this field focused but off-screen.
+            _searchScroll.ScrollControlIntoView(field);
+            if (_pages[0].VerticalScroll.Visible) _pages[0].ScrollControlIntoView(field);
+            field.SelectAll();
+            return true;
+        }
+
         public void FocusSearchInput()
         {
             _focusTimer.Stop();
@@ -544,8 +558,7 @@ namespace EnhancedSearchAddIn
                 catch { }
             }
             if (_txtQuery == null || !_txtQuery.Enabled) return;
-            if (_txtQuery.Focus()) _txtQuery.SelectAll();
-            else if (IsHandleCreated)
+            if (!SelectSearchText(_txtQuery) && IsHandleCreated)
             {
                 // Word can report a visible pane before the ActiveX host accepts focus.
                 _focusBeforeShow = GetFocus();
@@ -558,7 +571,7 @@ namespace EnhancedSearchAddIn
             _focusTimer.Stop();
             if (IsDisposed || !Visible || _currentPage != 0 || !_txtQuery.CanFocus) return;
             // A click in another control or a document switch takes precedence.
-            if (GetFocus() == _focusBeforeShow && _txtQuery.Focus()) _txtQuery.SelectAll();
+            if (GetFocus() == _focusBeforeShow) SelectSearchText(_txtQuery);
         }
 
         private Button MakeFeatureHelpBtn(string topicKey)
@@ -731,12 +744,24 @@ namespace EnhancedSearchAddIn
             }
         }
 
+        private ComboBox MakeDropDown(Padding margin, string accessibleName = null)
+        {
+            // A fixed-height combo leaves its table row at the default font's height.
+            return new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Dock = DockStyle.Fill, AutoSize = true, Font = _fontBase,
+                Margin = margin, AccessibleName = accessibleName
+            };
+        }
+
         private ComboBox CreateHighlightColorCombo()
         {
             var cbo = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 DrawMode = DrawMode.OwnerDrawFixed,
+                DropDownWidth = S(128), // The list must also fit the longest color name in a narrow pane.
                 ItemHeight = Math.Max(S(20), _lineH + S(2)),
                 Dock = DockStyle.Fill,
                 Font = _fontSmall,
@@ -754,9 +779,9 @@ namespace EnhancedSearchAddIn
                 using (var br = new SolidBrush(HlSwatchColors[e.Index]))
                     e.Graphics.FillRectangle(br, swRect);
                 e.Graphics.DrawRectangle(_penBorder, swRect);
-                var txtRect = new Rectangle(swRect.Right + S(6), e.Bounds.Top, Math.Max(1, e.Bounds.Right - swRect.Right - S(8)), e.Bounds.Height);
+                var txtRect = new Rectangle(swRect.Right + S(4), e.Bounds.Top, Math.Max(1, e.Bounds.Right - swRect.Right - S(6)), e.Bounds.Height);
                 TextRenderer.DrawText(e.Graphics, cbo.Items[e.Index].ToString(), _fontSmall, txtRect, fg,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
                 e.DrawFocusRectangle();
             };
             PopulateColorSwatchCombo(cbo, 0);
@@ -865,6 +890,71 @@ namespace EnhancedSearchAddIn
             return b;
         }
 
+        private void FitCaption(Button button, string full, string compact)
+        {
+            // Buttons display literal '&' characters (UseMnemonic = false).
+            int needed = TextRenderer.MeasureText(full, button.Font, Size.Empty,
+                TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width + S(8);
+            if (button.Image != null) needed += button.Image.Width + S(4);
+            button.AccessibleName = full.Trim();
+            button.Text = button.ClientSize.Width >= needed ? full : compact;
+        }
+
+        private void CompactCaption(Button button, string shortZh, string shortEn)
+        {
+            // Keep the full translation key even if the first layout is narrow.
+            string key = button.Text;
+            Action fit = () => FitCaption(button, _isZh ? key : ZhToEnMap[key], _isZh ? shortZh : shortEn);
+            button.SizeChanged += (s, e) => fit();
+            _captionUpdates.Add(fit);
+            fit();
+        }
+
+        private void FitHint(Label label, string full, string brief)
+        {
+            // Keep the action visible even when the list has room for just one line.
+            var bounds = new Size(Math.Max(1, label.ClientSize.Width), int.MaxValue);
+            var needed = TextRenderer.MeasureText(full, label.Font, bounds,
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            bool fits = needed.Width <= bounds.Width && needed.Height <= label.ClientSize.Height;
+            label.Text = fits ? full : brief;
+            label.AccessibleName = full;
+            _toolTip.SetToolTip(label, fits ? null : full);
+        }
+
+        private void UpdateReadyHint()
+        {
+            if (!_showReadyHint) return;
+            FitHint(_lblStatus, _isZh ? "就绪 · Ctrl+F 查找 · F3/Shift+F3 跳转" : "Ready · Ctrl+F Find · F3/Shift+F3 Next/Prev",
+                _isZh ? "Ctrl+F 查找" : "Ctrl+F Find");
+        }
+
+        private void UpdateSearchHint()
+        {
+            if (_resultOptions != null)
+                FitHint(_lblEmptyResults, _isZh
+                    ? "未找到符合条件的匹配项\r\n可尝试开启「忽略大小写」或切换「宽松/模糊」模式"
+                    : "No matches found.\r\nTry Ignore Case or switch to Loose / Fuzzy mode.",
+                    _isZh ? "未找到匹配项" : "No matches found.");
+            else
+                FitHint(_lblEmptyResults, _isZh
+                    ? "① 选择模式或点上方一键示例  ② 按 Enter 搜索文档\r\n③ 点击命中精准跳转，支持原位替换、批量提取与标注"
+                    : "1. Pick a mode or click an example above  2. Press Enter to search\r\n3. Click any hit to jump, or replace, extract & annotate in batch",
+                    _isZh ? "按 Enter 搜索" : "Press Enter to search");
+        }
+
+        private void UpdateBatchHint()
+        {
+            if (_batchSummaryIsDefault)
+                FitHint(_lblBatchEmpty, _isZh
+                    ? "暂无预演结果\r\n点击上方「预演命中结果」查看每条规则的具体命中与替换对比"
+                    : "No preview results yet\r\nClick 'Preview Hits' above to inspect concrete matches & diffs",
+                    _isZh ? "点击「预演命中结果」" : "Click 'Preview Hits'");
+            else
+                FitHint(_lblBatchEmpty, _isZh ? "当前规则未命中任何文本（共 0 处）" : "No matches found for current rules (0 hits)",
+                    _isZh ? "未找到匹配项" : "No matches found.");
+        }
+
         private Label MakeFieldLabel(string text)
         {
             return new Label
@@ -902,11 +992,55 @@ namespace EnhancedSearchAddIn
             stack.Controls.Add(ctrl, 0, row);
         }
 
-        private Panel CreateCard(TableLayoutPanel parentStack, string title, out TableLayoutPanel body, Control rightCtrl = null)
+        // Lay out existing controls in reading order, preserving focus and selected values.
+        private void WrapGrid(TableLayoutPanel grid, int minWidth96, int narrowColumns = 1)
         {
-            var card = new Panel
+            int span = grid.ColumnCount / narrowColumns;
+            var wide = new TableLayoutPanelCellPosition[grid.Controls.Count];
+            for (int i = 0; i < wide.Length; i++) wide[i] = grid.GetCellPosition(grid.Controls[i]);
+            bool narrow = false;
+            grid.SizeChanged += (s, e) =>
             {
-                Dock = DockStyle.Fill,
+                bool wrap = grid.ClientSize.Width < S(minWidth96);
+                if (narrow == wrap) return;
+                narrow = wrap;
+                grid.SuspendLayout();
+                try
+                {
+                    for (int i = 0; i < wide.Length; i++)
+                    {
+                        var field = grid.Controls[i];
+                        grid.SetCellPosition(field, wrap
+                            ? new TableLayoutPanelCellPosition(i % narrowColumns * span, i / narrowColumns)
+                            : wide[i]);
+                        grid.SetColumnSpan(field, wrap ? span : 1);
+                    }
+                }
+                finally { grid.ResumeLayout(true); }
+            };
+        }
+
+        private void AddFieldPair(TableLayoutPanel stack, string firstLabel, Control first,
+            string secondLabel, Control second, int bottom = 6)
+        {
+            var grid = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, bottom) };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            grid.Controls.Add(MakeFieldLabel(firstLabel), 0, 0);
+            grid.Controls.Add(first, 0, 1);
+            grid.Controls.Add(MakeFieldLabel(secondLabel), 1, 0);
+            grid.Controls.Add(second, 1, 1);
+            WrapGrid(grid, 240);
+            AddStackRow(stack, grid);
+        }
+
+        private TableLayoutPanel CreateCard(TableLayoutPanel parentStack, string title, Control rightCtrl = null)
+        {
+            // Let the parent measure wrapped rows at the actual available width. An
+            // AutoSize Panel around a top-docked table requests its unwrapped height.
+            var card = new TableLayoutPanel
+            {
+                ColumnCount = 1,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = ColCard,
@@ -914,18 +1048,7 @@ namespace EnhancedSearchAddIn
                 Margin = SP(0, 0, 0, 8)
             };
             card.Paint += (s, e) => e.Graphics.DrawRectangle(_penBorder, 0, 0, card.Width - 1, card.Height - 1);
-
-            body = new TableLayoutPanel
-            {
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                ColumnCount = 1,
-                BackColor = ColCard,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty
-            };
-            body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
             if (!string.IsNullOrEmpty(title))
             {
@@ -953,11 +1076,11 @@ namespace EnhancedSearchAddIn
                 {
                     rightCtrl.Anchor = AnchorStyles.Right;
                     hdr.Controls.Add(rightCtrl, 1, 0);
+                    WrapGrid(hdr, 300);
                 }
-                AddStackRow(body, hdr);
+                AddStackRow(card, hdr);
             }
 
-            card.Controls.Add(body);
             AddStackRow(parentStack, card);
             return card;
         }
@@ -1060,24 +1183,26 @@ namespace EnhancedSearchAddIn
             {
                 Dock = DockStyle.Bottom,
                 Height = statusH,
-                ColumnCount = 2,
+                ColumnCount = 3,
                 BackColor = ColCard,
-                Padding = SP(10, 3, 8, 3)
+                Padding = SP(10, 2, 8, 2)
             };
             statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             statusBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             statusBar.Paint += (s, e) => e.Graphics.DrawLine(_penBorder, 0, 0, statusBar.Width, 0);
 
             _lblStatus = new Label
             {
-                Text = "就绪 · Ctrl+F 查找 · F3/Shift+F3 跳转",
-                Dock = DockStyle.Fill,
+                // A docked Label can revert to its original size when its text changes during layout.
+                Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom,
                 ForeColor = ColMuted,
                 Font = _fontSmall,
                 UseMnemonic = false,
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft
             };
+            _lblStatus.SizeChanged += (s, e) => UpdateReadyHint();
             _btnOpenLog = MakeBtn("日志", "link", 22);
             _btnOpenLog.Dock = DockStyle.None;
             _btnOpenLog.AutoSize = true;
@@ -1104,6 +1229,39 @@ namespace EnhancedSearchAddIn
             Controls.Add(navBar);
             Controls.Add(topBar);
             Controls.Add(statusBar);
+
+            // Use the status row for the language switch when the title would displace the first hit.
+            SizeChanged += (s, e) =>
+            {
+                bool compact = ClientSize.Height < hdrH + navH + statusH + _pages[0].AutoScrollMinSize.Height;
+                if (compact == (_btnLang.Parent == statusBar)) return;
+                bool focused = _btnLang.Focused;
+                SuspendLayout();
+                try
+                {
+                    if (compact) statusBar.Controls.Add(_btnLang, 2, 0);
+                    topBar.Visible = !compact;
+                    if (!compact) topBar.Controls.Add(_btnLang, 1, 0);
+                }
+                finally { ResumeLayout(true); }
+                if (focused) _btnLang.Focus();
+            };
+        }
+
+        // Changing several labels or showing a group can otherwise remeasure every
+        // wrapping row once for each child. Resume from the inner rows outwards.
+        private void UpdateSearchLayout(Action update)
+        {
+            _searchScroll.SuspendLayout();
+            _searchStack.SuspendLayout();
+            foreach (Control row in _searchStack.Controls) row.SuspendLayout();
+            try { update(); }
+            finally
+            {
+                foreach (Control row in _searchStack.Controls) row.ResumeLayout(true);
+                _searchStack.ResumeLayout(true);
+                _searchScroll.ResumeLayout(true);
+            }
         }
 
         private void SelectPage(int idx)
@@ -1113,7 +1271,9 @@ namespace EnhancedSearchAddIn
             for (int i = 0; i < _pages.Length; i++)
             {
                 bool active = i == idx;
-                _pages[i].Visible = active;
+                if (i == 0 && _pages[0].Visible != active)
+                    UpdateSearchLayout(() => _pages[0].Visible = active);
+                else _pages[i].Visible = active;
                 _navBtns[i].ForeColor = active ? ColAccent : ColMuted;
                 _navBtns[i].BackColor = active ? ColAccentBg : ColCard;
                 UpdateTabFont(i);
@@ -1145,6 +1305,10 @@ namespace EnhancedSearchAddIn
                 Panel1MinSize = S(112),
                 Panel2MinSize = S(98)
             };
+            // SplitContainer rejects even a width change if its two minimum heights cannot fit.
+            page.AutoScroll = true;
+            page.AutoScrollMinSize = new Size(0, page.Padding.Vertical + _splitSearch.Panel1MinSize
+                + _splitSearch.SplitterWidth + _splitSearch.Panel2MinSize);
             _splitSearch.Paint += (s, e) =>
             {
                 int y = _splitSearch.SplitterDistance + _splitSearch.SplitterWidth / 2;
@@ -1171,8 +1335,8 @@ namespace EnhancedSearchAddIn
             };
 
             // --- TOP PANEL ---
-            var topScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = ColBg, Padding = SP(0, 0, 2, 0) };
-            var stack = new TableLayoutPanel
+            _searchScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = ColBg, Padding = SP(0, 0, 2, 0) };
+            var stack = _searchStack = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
@@ -1181,10 +1345,11 @@ namespace EnhancedSearchAddIn
                 BackColor = ColBg
             };
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            stack.SuspendLayout();
 
             // Card 1: Search & Replace Core
-            TableLayoutPanel c1;
-            CreateCard(stack, null, out c1);
+            var c1 = CreateCard(stack, null);
+            c1.SuspendLayout();
 
             var modeGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
             modeGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46F));
@@ -1195,8 +1360,8 @@ namespace EnhancedSearchAddIn
             modeGrid.Controls.Add(modeLblRow, 0, 0);
             var templateLabel = MakeFieldLabel("快捷常用模板");
             modeGrid.Controls.Add(templateLabel, 1, 0);
-            _cboMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 2), AccessibleName = "Search Mode" };
-            _cboTemplates = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 2), AccessibleName = "Quick Templates" };
+            _cboMode = MakeDropDown(SP(0, 2, 4, 2), "Search Mode");
+            _cboTemplates = MakeDropDown(SP(4, 2, 0, 2), "Quick Templates");
             PopulateModeCombo(0);
             _cboTemplates.Items.Add("-- 选择内置正则模板 --");
             _cboTemplates.SelectedIndex = 0;
@@ -1265,7 +1430,6 @@ namespace EnhancedSearchAddIn
             };
             _lblQueryPlaceholder = new Label
             {
-                Text = "输入关键词、正则或点击下方一键示例（如 \\money / \\date）...",
                 Location = new Point(S(5), S(4)),
                 AutoSize = true,
                 BackColor = ColCard,
@@ -1332,7 +1496,7 @@ namespace EnhancedSearchAddIn
             _wrapLabels.Add(_lblQueryHint);
             AddStackRow(c1, _lblQueryHint);
 
-            // Macro grid (4-column uniform grid)
+            // Two columns in narrow panes keep the longest token (\bracket) readable.
             _pnlMacros = new Panel { Dock = DockStyle.Fill, AutoSize = true, Visible = false, Margin = SP(0, 2, 0, 6) };
             var macroGrid = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 4 };
             for (int i = 0; i < 4; i++) macroGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25F));
@@ -1345,9 +1509,10 @@ namespace EnhancedSearchAddIn
                 _macroButtons.Add(chip);
                 macroGrid.Controls.Add(chip, i % 4, i / 4);
             }
+            WrapGrid(macroGrid, 304, 2);
             _pnlMacros.Controls.Add(macroGrid);
             AddStackRow(c1, _pnlMacros);
-            _btnToggleMacros.Click += (s, e) => { _pnlMacros.Visible = !_pnlMacros.Visible; UpdateToggleButtonTexts(); };
+            _btnToggleMacros.Click += (s, e) => ToggleSearchGroup(_pnlMacros);
 
             // Replace row + Save + contextual '?' (2-column TableLayoutPanel so '?' never clips even at 340px narrow!)
             var repLblRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 1, 0, 1) };
@@ -1381,7 +1546,7 @@ namespace EnhancedSearchAddIn
             var favGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 1, 0, 7) };
             favGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             favGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _cboSaved = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 2), AccessibleName = "Saved Patterns" };
+            _cboSaved = MakeDropDown(SP(0, 2, 4, 2), "Saved Patterns");
             _cboSaved.SelectedIndexChanged += (s, e) =>
             {
                 if (_bindingUi) return;
@@ -1463,6 +1628,8 @@ namespace EnhancedSearchAddIn
             act2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             _btnRepOne = MakeBtn(" 替换选中并下一处", "default", 31); ApplyBtnIcon(_btnRepOne, "replace", ColAccent); _btnRepOne.Click += (s, e) => ReplaceMatches(true);
             _btnRepAll = MakeBtn(" 全部保格式替换", "danger", 31); ApplyBtnIcon(_btnRepAll, "replace", ColDanger); _btnRepAll.Click += (s, e) => ReplaceMatches(false);
+            CompactCaption(_btnRepOne, "替换本处", "Replace");
+            CompactCaption(_btnRepAll, "全部替换", "Replace All");
             act2.Controls.Add(_btnRepOne, 0, 0);
             act2.Controls.Add(_btnRepAll, 1, 0);
             AddStackRow(c1, act2);
@@ -1478,8 +1645,8 @@ namespace EnhancedSearchAddIn
             AddStackRow(stack, togGrid);
 
             // Collapsible Card: Options & Scope
-            TableLayoutPanel cOpt;
-            _pnlOptions = CreateCard(stack, "搜索选项与扫描范围", out cOpt);
+            var cOpt = CreateCard(stack, "搜索选项与扫描范围");
+            _pnlOptions = cOpt;
             _pnlOptions.Visible = false;
 
             var optGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
@@ -1497,16 +1664,18 @@ namespace EnhancedSearchAddIn
             optGrid.Controls.Add(_chkFullHalf, 1, 1);
             optGrid.Controls.Add(_chkPuncSpace, 0, 2);
             optGrid.Controls.Add(_chkScTc, 1, 2);
+            WrapGrid(optGrid, 294);
             AddStackRow(cOpt, optGrid);
 
             var fuzRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 8) };
             fuzRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             fuzRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             _lblFuzzyDist = new Label { Text = "模糊容错距离:", AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = ColMuted, Font = _fontSmall, UseMnemonic = false, Margin = SP(0, 4, 8, 0) };
-            _cboFuzzyDist = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+            _cboFuzzyDist = MakeDropDown(SP(0, 3, 0, 3));
             PopulateFuzzyCombo(0);
             fuzRow.Controls.Add(_lblFuzzyDist, 0, 0);
             fuzRow.Controls.Add(_cboFuzzyDist, 1, 0);
+            WrapGrid(fuzRow, 230);
             AddStackRow(cOpt, fuzRow);
 
             AddStackRow(cOpt, MakeFieldLabel("文档扫描范围"));
@@ -1522,6 +1691,7 @@ namespace EnhancedSearchAddIn
             scGrid.Controls.Add(_chkScopeHeaders, 2, 0);
             scGrid.Controls.Add(_chkScopeTextBoxes, 0, 1);
             scGrid.Controls.Add(_chkScopeFootnotes, 1, 1);
+            WrapGrid(scGrid, 300);
             AddStackRow(cOpt, scGrid);
 
             // Collapsible Card: Format Filter
@@ -1535,62 +1705,39 @@ namespace EnhancedSearchAddIn
             fmtHdrRight.Controls.Add(_btnResetFmt);
             fmtHdrRight.Controls.Add(MakeFeatureHelpBtn("format"));
 
-            TableLayoutPanel cFmt;
-            _pnlFormat = CreateCard(stack, "格式条件联合过滤", out cFmt, fmtHdrRight);
+            var cFmt = CreateCard(stack, "格式条件联合过滤", fmtHdrRight);
+            _pnlFormat = cFmt;
             _pnlFormat.Visible = false;
 
             var triGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 0, 0, 7) };
             for (int i = 0; i < 3; i++) triGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
-            _cboFmtBold = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 3, 2) };
-            _cboFmtItalic = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(2, 2, 2, 2) };
-            _cboFmtUnderline = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(3, 2, 0, 2) };
+            _cboFmtBold = MakeDropDown(SP(0, 2, 3, 2));
+            _cboFmtItalic = MakeDropDown(SP(2, 2, 2, 2));
+            _cboFmtUnderline = MakeDropDown(SP(3, 2, 0, 2));
             PopulateFormatCombos(0, 0, 0, 0);
             triGrid.Controls.Add(_cboFmtBold, 0, 0);
             triGrid.Controls.Add(_cboFmtItalic, 1, 0);
             triGrid.Controls.Add(_cboFmtUnderline, 2, 0);
+            WrapGrid(triGrid, 360);
             AddStackRow(cFmt, triGrid);
 
-            var fmt2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
-            fmt2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            fmt2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            fmt2.Controls.Add(MakeFieldLabel("高亮状态"), 0, 0);
-            fmt2.Controls.Add(MakeFieldLabel("字体颜色"), 1, 0);
-            _cboFmtHl = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 0) };
+            _cboFmtHl = MakeDropDown(SP(0, 2, 4, 0));
             PopulateHighlightCombo(0);
             _txtFmtColor = new TextBox { Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 0) };
-            fmt2.Controls.Add(_cboFmtHl, 0, 1);
-            fmt2.Controls.Add(_txtFmtColor, 1, 1);
-            AddStackRow(cFmt, fmt2);
+            AddFieldPair(cFmt, "高亮状态", _cboFmtHl, "字体颜色", _txtFmtColor);
 
-            var fmt3 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 6) };
-            fmt3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            fmt3.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            fmt3.Controls.Add(MakeFieldLabel("段落样式名"), 0, 0);
-            fmt3.Controls.Add(MakeFieldLabel("字体名称"), 1, 0);
             _txtFmtStyle = new TextBox { Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 0) };
             _txtFmtFont = new TextBox { Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 0) };
-            fmt3.Controls.Add(_txtFmtStyle, 0, 1);
-            fmt3.Controls.Add(_txtFmtFont, 1, 1);
-            AddStackRow(cFmt, fmt3);
+            AddFieldPair(cFmt, "段落样式名", _txtFmtStyle, "字体名称", _txtFmtFont);
 
-            var fmt4 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
-            fmt4.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            fmt4.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            fmt4.Controls.Add(MakeFieldLabel("最小字号 (pt)"), 0, 0);
-            fmt4.Controls.Add(MakeFieldLabel("最大字号 (pt)"), 1, 0);
             _txtFmtMinSz = new TextBox { Dock = DockStyle.Fill, Margin = SP(0, 2, 4, 0) };
             _txtFmtMaxSz = new TextBox { Dock = DockStyle.Fill, Margin = SP(4, 2, 0, 0) };
-            fmt4.Controls.Add(_txtFmtMinSz, 0, 1);
-            fmt4.Controls.Add(_txtFmtMaxSz, 1, 1);
-            AddStackRow(cFmt, fmt4);
+            AddFieldPair(cFmt, "最小字号 (pt)", _txtFmtMinSz, "最大字号 (pt)", _txtFmtMaxSz, 0);
 
-            _btnToggleOpts.Click += (s, e) => { _pnlOptions.Visible = !_pnlOptions.Visible; UpdateToggleButtonTexts(); };
-            _btnToggleFmt.Click += (s, e) =>
-            {
-                _pnlFormat.Visible = !_pnlFormat.Visible;
-                if (_pnlFormat.Visible) _chkEnableFormat.Checked = true;
-                UpdateToggleButtonTexts();
-            };
+            _btnToggleOpts.Click += (s, e) => ToggleSearchGroup(_pnlOptions);
+            togGrid.SizeChanged += (s, e) => UpdateToggleButtonTexts();
+            page.VisibleChanged += (s, e) => { if (page.Visible) UpdateToggleButtonTexts(); };
+            _btnToggleFmt.Click += (s, e) => ToggleSearchGroup(_pnlFormat);
             _cboMode.SelectedIndexChanged += (s, e) =>
             {
                 if (_bindingUi) return;
@@ -1606,8 +1753,10 @@ namespace EnhancedSearchAddIn
                 _valTimer.Start();
             };
 
-            topScroll.Controls.Add(stack);
-            _splitSearch.Panel1.Controls.Add(topScroll);
+            c1.ResumeLayout(false);
+            stack.ResumeLayout(false);
+            _searchScroll.Controls.Add(stack);
+            _splitSearch.Panel1.Controls.Add(_searchScroll);
             _splitSearch.Panel1.Controls.Add(act1);
 
             // --- BOTTOM PANEL (OwnerDraw Results Card) ---
@@ -1689,7 +1838,6 @@ namespace EnhancedSearchAddIn
 
             _lblEmptyResults = new Label
             {
-                Text = "① 选择模式或点上方一键示例  ② 按 Enter 搜索文档\r\n③ 点击命中精准跳转，支持原位替换、批量提取与标注",
                 Location = new Point(S(8), _lineH + S(18)),
                 Size = new Size(S(320), S(80)),
                 AutoEllipsis = true,
@@ -1700,6 +1848,7 @@ namespace EnhancedSearchAddIn
                 TextAlign = ContentAlignment.MiddleCenter
             };
 
+            _lblEmptyResults.SizeChanged += (s, e) => UpdateSearchHint();
             _lvResults.Controls.Add(_lblEmptyResults);
             lvWrap.Controls.Add(_lvResults);
 
@@ -2001,10 +2150,10 @@ namespace EnhancedSearchAddIn
             _txtQuery.BackColor = isFmtOnly ? ColAlt : ColCard;
             _lblQueryPlaceholder.Visible = !isFmtOnly && string.IsNullOrEmpty(_txtQuery.Text);
             _lblQueryPlaceholder.Text = isRegex
-                ? (_isZh ? "输入关键词、正则或点击下方一键示例（如 \\money / \\date）..." : "Type keyword, regex, or click an example below (e.g. \\money)...")
+                ? (_isZh ? "输入关键词或正则，如 \\money" : "Keyword or regex, e.g. \\money")
                 : (isBool
-                    ? (_isZh ? "例：(甲方 OR 乙方) AND (违约 NEAR/10 赔偿) NOT 草案" : "e.g. (alpha OR beta) AND (term NEAR/10 value) NOT draft")
-                    : (_isZh ? "输入关键词，自动支持简繁同搜、全半角与拼写容错..." : "Type keywords (supports SC/TC equiv, width & typo tolerance)..."));
+                    ? (_isZh ? "如 违约 NEAR/10 赔偿" : "e.g. term NEAR/10 value")
+                    : (_isZh ? "输入模糊查找的关键词" : "Keywords for fuzzy search"));
 
             _btnToggleMacros.Enabled = isRegex;
             if (!isRegex && _pnlMacros.Visible) { _pnlMacros.Visible = false; UpdateToggleButtonTexts(); }
@@ -2077,15 +2226,39 @@ namespace EnhancedSearchAddIn
             catch { }
         }
 
+        // Give the editor/list rows room after localized labels and toolbars have wrapped.
+        // The page can scroll vertically without forcing a minimum width onto the host.
+        private sealed class PageGrid : TableLayoutPanel
+        {
+            private readonly int _contentHeight;
+
+            internal PageGrid(int rows, int contentHeight)
+            {
+                _contentHeight = contentHeight;
+                Dock = DockStyle.Fill;
+                ColumnCount = 1;
+                RowCount = rows;
+                ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+                BackColor = ColBg;
+            }
+
+            protected override void OnLayout(LayoutEventArgs e)
+            {
+                base.OnLayout(e);
+                var page = Parent as Panel;
+                if (page == null || !page.AutoScroll) return;
+                int height = page.Padding.Vertical + _contentHeight;
+                int[] rows = GetRowHeights();
+                for (int i = 0; i < rows.Length && i < RowStyles.Count; i++)
+                    if (RowStyles[i].SizeType == SizeType.AutoSize) height += rows[i];
+                if (page.AutoScrollMinSize.Height != height) page.AutoScrollMinSize = new Size(0, height);
+            }
+        }
+
         private Panel BuildBatchPage()
         {
-            var page = new Panel
-            {
-                Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10),
-                AutoScroll = true, AutoScrollMinSize = new Size(0, S(410))
-            };
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, BackColor = ColBg };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10), AutoScroll = true };
+            var layout = new PageGrid(8, S(166));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -2098,7 +2271,7 @@ namespace EnhancedSearchAddIn
             var r1 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 5) };
             r1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             r1.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _cboProfiles = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill, Margin = SP(0, 3, 6, 3) };
+            _cboProfiles = MakeDropDown(SP(0, 3, 6, 3));
             var btnDelP = MakeBtn("删除方案", "danger", 29); btnDelP.Dock = DockStyle.None; btnDelP.Width = S(86); btnDelP.Margin = Padding.Empty;
             r1.SizeChanged += (s, e) => btnDelP.Width = Math.Min(S(86), r1.ClientSize.Width * 2 / 5);
             btnDelP.Click += (s, e) => DeleteBatchProfile();
@@ -2133,6 +2306,9 @@ namespace EnhancedSearchAddIn
             _btnRunBatch = MakeBtn(" 一键执行批量清洗", "primary", 32); ApplyBtnIcon(_btnRunBatch, "play", ColOnPrimary); _btnRunBatch.Click += (s, e) => RunBatchRules();
             var btnExp = MakeBtn("导出 JSON 方案", "default", 28); btnExp.Click += (s, e) => ExportBatchProfiles();
             var btnImp = MakeBtn("导入 JSON 方案", "default", 28); btnImp.Click += (s, e) => ImportBatchProfiles();
+            CompactCaption(_btnRunBatch, "执行清洗", "Run Batch");
+            CompactCaption(btnExp, "导出 JSON", "Export JSON");
+            CompactCaption(btnImp, "导入 JSON", "Import JSON");
             act.Controls.Add(btnPre, 0, 0);
             act.Controls.Add(_btnRunBatch, 1, 0);
             act.Controls.Add(btnExp, 0, 1);
@@ -2181,7 +2357,6 @@ namespace EnhancedSearchAddIn
 
             _lblBatchEmpty = new Label
             {
-                Text = "暂无预演结果\r\n点击上方「预演命中结果」查看每条规则的具体命中与替换对比",
                 Location = new Point(S(8), _lineH + S(16)),
                 Size = new Size(S(300), S(60)),
                 AutoEllipsis = true,
@@ -2191,6 +2366,7 @@ namespace EnhancedSearchAddIn
                 UseMnemonic = false,
                 TextAlign = ContentAlignment.MiddleCenter
             };
+            _lblBatchEmpty.SizeChanged += (s, e) => UpdateBatchHint();
             _lvBatchPreview.Controls.Add(_lblBatchEmpty);
 
             layout.Controls.Add(r1, 0, 0);
@@ -2313,9 +2489,8 @@ namespace EnhancedSearchAddIn
 
         private Panel BuildExtractPage()
         {
-            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10) };
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, BackColor = ColBg };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10), AutoScroll = true };
+            var layout = new PageGrid(7, S(90));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -2324,15 +2499,14 @@ namespace EnhancedSearchAddIn
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var opts = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 0, 0, 5) };
-            opts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            opts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            var opts = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, Margin = SP(0, 0, 0, 5) };
             _chkDedupe = MakeCheck("结果自动去重", false);
             _chkWithLoc = MakeCheck("附带位置与页码", true);
             _chkDedupe.CheckedChanged += (s, e) => RefreshExtractPreview();
             _chkWithLoc.CheckedChanged += (s, e) => RefreshExtractPreview();
-            opts.Controls.Add(_chkDedupe, 0, 0);
-            opts.Controls.Add(_chkWithLoc, 1, 0);
+            _chkDedupe.Margin = SP(0, 2, 14, 2);
+            opts.Controls.Add(_chkDedupe);
+            opts.Controls.Add(_chkWithLoc);
 
             var btns = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = SP(0, 0, 0, 6) };
             btns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
@@ -2350,6 +2524,9 @@ namespace EnhancedSearchAddIn
             };
             var btnTxt = MakeBtn(" 导出 TXT", "default", 32); ApplyBtnIcon(btnTxt, "export", ColText); btnTxt.Click += (s, e) => ExportMatchesFile("txt");
             var btnCsv = MakeBtn(" 导出 CSV", "default", 32); ApplyBtnIcon(btnCsv, "export", ColText); btnCsv.Click += (s, e) => ExportMatchesFile("csv");
+            CompactCaption(btnCopy, "复制命中", "Copy");
+            CompactCaption(btnTxt, "TXT", "TXT");
+            CompactCaption(btnCsv, "CSV", "CSV");
             btns.Controls.Add(btnCopy, 0, 0);
             btns.Controls.Add(btnTxt, 1, 0);
             btns.Controls.Add(btnCsv, 2, 0);
@@ -2367,29 +2544,36 @@ namespace EnhancedSearchAddIn
             annoHdr.Controls.Add(MakeFieldLabel("对全部命中项批量永久标注"), 0, 0);
             annoHdr.Controls.Add(MakeFeatureHelpBtn("annotate"), 1, 0);
 
-            var anno1 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, RowCount = 2, Margin = SP(0, 0, 0, 5) };
-            anno1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34F));
-            anno1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33F));
-            anno1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33F));
+            // Equal thirds for text formatting, equal halves for color and highlight.
+            var anno1 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6, RowCount = 2, Margin = SP(0, 0, 0, 5) };
+            for (int i = 0; i < 6; i++) anno1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F / 6));
             var bBold = MakeBtn("批量加粗", "default", 30); bBold.Click += (s, e) => AnnotateAll("bold", null, null);
             var bRed = MakeBtn("字体标红", "default", 30); bRed.Click += (s, e) => AnnotateAll("color", "#DC2626", null);
             var bBlue = MakeBtn("字体标蓝", "default", 30); bBlue.Click += (s, e) => AnnotateAll("color", "#2563EB", null);
+            CompactCaption(bBold, "加粗", "Bold");
+            CompactCaption(bRed, "标红", "Red");
+            CompactCaption(bBlue, "标蓝", "Blue");
             _cboAnnoHlColor = CreateHighlightColorCombo();
             _cboAnnoHlColor.AccessibleName = "Permanent Highlight Color";
             _btnAnnoHl = MakeBtn("永久高亮", "default", 30);
+            CompactCaption(_btnAnnoHl, "永久高亮", "Highlight");
             _btnAnnoHl.Click += (s, e) => AnnotateAll("highlight", SelectedHlColorKey(_cboAnnoHlColor), null);
             anno1.Controls.Add(bBold, 0, 0);
-            anno1.Controls.Add(bRed, 1, 0);
-            anno1.Controls.Add(bBlue, 2, 0);
+            anno1.Controls.Add(bRed, 2, 0);
+            anno1.Controls.Add(bBlue, 4, 0);
+            foreach (Button b in new[] { bBold, bRed, bBlue }) anno1.SetColumnSpan(b, 2);
             anno1.Controls.Add(_cboAnnoHlColor, 0, 1);
-            anno1.Controls.Add(_btnAnnoHl, 1, 1);
-            anno1.SetColumnSpan(_btnAnnoHl, 2);
+            anno1.SetColumnSpan(_cboAnnoHlColor, 3);
+            anno1.Controls.Add(_btnAnnoHl, 3, 1);
+            anno1.SetColumnSpan(_btnAnnoHl, 3);
 
             var anno2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
             anno2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             anno2.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             _txtComment = new TextBox { Dock = DockStyle.Fill, Text = "请复核", Margin = SP(0, 3, 6, 3) };
             _btnAnnoComment = MakeBtn("批量加批注", "primary", 30); _btnAnnoComment.Dock = DockStyle.None; _btnAnnoComment.Width = S(110); _btnAnnoComment.Margin = Padding.Empty;
+            anno2.SizeChanged += (s, e) => _btnAnnoComment.Width = Math.Min(S(124), anno2.ClientSize.Width / 2);
+            CompactCaption(_btnAnnoComment, "加批注", "Comment");
             _btnAnnoComment.Click += (s, e) => AnnotateAll("comment", null, _txtComment.Text);
             anno2.Controls.Add(_txtComment, 0, 0);
             anno2.Controls.Add(_btnAnnoComment, 1, 0);
@@ -2407,9 +2591,8 @@ namespace EnhancedSearchAddIn
 
         private Panel BuildRegexRefPage()
         {
-            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10) };
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, BackColor = ColBg };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(11, 9, 11, 10), AutoScroll = true };
+            var layout = new PageGrid(5, S(132));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -2486,6 +2669,8 @@ namespace EnhancedSearchAddIn
             _btnInsertRegexQuery = MakeBtn("插入到查找框", "primary", 31);
             _btnInsertRegexQuery.Click += (s, e) => InsertSelectedRegexRef(true, false);
             _btnInsertRegexReplace = MakeBtn("插入到替换框", "default", 31);
+            CompactCaption(_btnInsertRegexQuery, "插入查找", "To Query");
+            CompactCaption(_btnInsertRegexReplace, "插入替换", "To Replace");
             _btnInsertRegexReplace.Click += (s, e) => InsertSelectedRegexRef(true, true);
             botRow.Controls.Add(_btnInsertRegexQuery, 0, 0);
             botRow.Controls.Add(_btnInsertRegexReplace, 1, 0);
@@ -2736,14 +2921,13 @@ namespace EnhancedSearchAddIn
             if (keyData == (Keys.Control | Keys.F))
             {
                 SelectPage(0);
-                if (_txtQuery.Enabled) { _txtQuery.Focus(); _txtQuery.SelectAll(); }
+                if (_txtQuery.Enabled) SelectSearchText(_txtQuery);
                 return true;
             }
             if (keyData == (Keys.Control | Keys.H))
             {
                 SelectPage(0);
-                _txtReplace.Focus();
-                _txtReplace.SelectAll();
+                SelectSearchText(_txtReplace);
                 return true;
             }
             if (keyData == (Keys.Alt | Keys.C))
@@ -2935,12 +3119,7 @@ namespace EnhancedSearchAddIn
 
                 _resultOptions = _json.Serialize(new[] { scope, opts });
                 RebuildResultsList(pageMap);
-                if (_lvResults.Items.Count == 0)
-                {
-                    _lblEmptyResults.Text = _isZh
-                        ? "未找到符合条件的匹配项\r\n可尝试开启「忽略大小写」或切换「宽松/模糊」模式"
-                        : "No matches found.\r\nTry Ignore Case or switch to Loose / Fuzzy mode.";
-                }
+                if (_lvResults.Items.Count == 0) UpdateSearchHint();
 
                 UpdateMatchCountLabel(totalSegs, rustSw.ElapsedMilliseconds);
                 SetStatus(_lblCount.Text);
@@ -3130,6 +3309,7 @@ namespace EnhancedSearchAddIn
                     _lvResults.EndUpdate();
 
                     _lblEmptyResults.Visible = _lvResults.Items.Count == 0;
+                    if (_lvResults.Items.Count == 0) UpdateSearchHint();
                     UpdateMatchCountLabel();
                     SetStatus(_isZh
                         ? string.Format("已替换当前项，剩余 {0} 处", _matches.Count)
@@ -3241,10 +3421,7 @@ namespace EnhancedSearchAddIn
 
                 _batchSummaryIsDefault = false;
                 _lblBatchEmpty.Visible = _lvBatchPreview.Items.Count == 0;
-                if (_lvBatchPreview.Items.Count == 0)
-                {
-                    _lblBatchEmpty.Text = _isZh ? "本次预演未命中任何文本（共 0 处）" : "No matches found for current rules (0 hits)";
-                }
+                if (_lvBatchPreview.Items.Count == 0) UpdateBatchHint();
                 _lblBatchSummaryLine.ForeColor = total > 0 ? ColAccent : ColMuted;
                 _lblBatchSummaryLine.Text = sumParts.Count > 0
                     ? (_isZh
@@ -3329,6 +3506,7 @@ namespace EnhancedSearchAddIn
 
                 _batchSummaryIsDefault = false;
                 _lblBatchEmpty.Visible = _lvBatchPreview.Items.Count == 0;
+                if (_lvBatchPreview.Items.Count == 0) UpdateBatchHint();
                 _lblBatchSummaryLine.ForeColor = ColNewPillText;
                 _lblBatchSummaryLine.Text = _isZh
                     ? string.Format("✓ 清洗完成：共替换 {0} 处（{1}）· Ctrl+Z 可一键撤回", total, string.Join(" · ", runParts.ToArray()))
@@ -3691,11 +3869,25 @@ namespace EnhancedSearchAddIn
             catch { }
         }
 
+        private void ToggleSearchGroup(Panel group)
+        {
+            UpdateSearchLayout(() =>
+            {
+                group.Visible = !group.Visible;
+                if (group == _pnlFormat && group.Visible) _chkEnableFormat.Checked = true;
+                UpdateToggleButtonTexts();
+            });
+        }
+
         private void UpdateToggleButtonTexts()
         {
             _btnToggleMacros.Text = _pnlMacros.Visible ? (_isZh ? "快捷宏 ▾" : "Macros ▾") : (_isZh ? "快捷宏 ▸" : "Macros ▸");
-            _btnToggleOpts.Text = _pnlOptions.Visible ? (_isZh ? "▾ 搜索选项与范围" : "▾ Options & Scope") : (_isZh ? "▸ 搜索选项与范围" : "▸ Options & Scope");
-            _btnToggleFmt.Text = _pnlFormat.Visible ? (_isZh ? "▾ 格式条件过滤" : "▾ Format Filter") : (_isZh ? "▸ 格式条件过滤" : "▸ Format Filter");
+            string options = _pnlOptions.Visible ? "▾ " : "▸ ";
+            string format = _pnlFormat.Visible ? "▾ " : "▸ ";
+            FitCaption(_btnToggleOpts, options + (_isZh ? "搜索选项与范围" : "Options & Scope"),
+                options + (_isZh ? "选项与范围" : "Options"));
+            FitCaption(_btnToggleFmt, format + (_isZh ? "格式条件过滤" : "Format Filter"),
+                format + (_isZh ? "格式过滤" : "Format"));
         }
 
         private static readonly Dictionary<string, string> ZhToEnMap = new Dictionary<string, string>
@@ -3742,13 +3934,22 @@ namespace EnhancedSearchAddIn
                         c.Tag = c.Text;
                     string zhKey = c.Tag as string;
                     if (!string.IsNullOrEmpty(zhKey) && ZhToEnMap.ContainsKey(zhKey))
+                    {
+                        bool sameName = c.AccessibleName == c.Text;
                         c.Text = toZh ? zhKey : ZhToEnMap[zhKey];
+                        if (sameName) c.AccessibleName = c.Text;
+                    }
                 }
                 if (c.HasChildren) TranslateControlTree(c, toZh);
             }
         }
 
         private void ApplyLanguage(bool userInitiated)
+        {
+            UpdateSearchLayout(() => ApplyLanguageCore(userInitiated));
+        }
+
+        private void ApplyLanguageCore(bool userInitiated)
         {
             _lblTitle.Text = _isZh ? "增强搜索" : "Enhanced Search";
             _btnLang.Text = _isZh ? "EN" : "中文";
@@ -3757,6 +3958,7 @@ namespace EnhancedSearchAddIn
                 : new[] { "Find & Replace", "Batch Clean", "Extract & Tag", "Regex Ref" };
             for (int i = 0; i < _navBtns.Length; i++) _navBtns[i].AccessibleName = _navBtns[i].Text = labels[i];
             TranslateControlTree(this, _isZh);
+            foreach (var update in _captionUpdates) update();
             UpdateToggleButtonTexts();
 
             PopulateModeCombo(_cboMode.SelectedIndex);
@@ -3796,9 +3998,7 @@ namespace EnhancedSearchAddIn
             if (_matches.Count == 0)
             {
                 _lblCount.Text = _isZh ? "暂无匹配结果" : "No matches yet";
-                _lblEmptyResults.Text = _isZh
-                    ? "① 选择模式或点上方一键示例  ② 按 Enter 搜索文档\r\n③ 点击命中精准跳转，支持原位替换、批量提取与标注"
-                    : "1. Pick a mode or click an example above  2. Press Enter to search\r\n3. Click any hit to jump, or replace, extract & annotate in batch";
+                UpdateSearchHint();
             }
             else
             {
@@ -3811,15 +4011,12 @@ namespace EnhancedSearchAddIn
                 _lblBatchSummaryLine.Text = _isZh
                     ? "点击「预演命中结果」可查看每条规则的具体命中内容与替换前后对比。"
                     : "Click 'Preview Hits' to inspect concrete matches and before -> after diffs.";
-                _lblBatchEmpty.Text = _isZh
-                    ? "暂无预演结果\r\n点击上方「预演命中结果」查看每条规则的具体命中与替换对比"
-                    : "No preview results yet\r\nClick 'Preview Hits' above to inspect concrete matches & diffs";
             }
+            UpdateBatchHint();
             if (!_isZh && _txtComment.Text == "请复核") _txtComment.Text = "Please review";
             else if (_isZh && _txtComment.Text == "Please review") _txtComment.Text = "请复核";
 
-            if (_lblStatus.Text.StartsWith("就绪") || _lblStatus.Text.StartsWith("Ready"))
-                _lblStatus.Text = _isZh ? "就绪 · Ctrl+F 查找 · F3/Shift+F3 跳转" : "Ready · Ctrl+F Find · F3/Shift+F3 Next/Prev";
+            UpdateReadyHint();
 
             RefreshExtractPreview();
             if (userInitiated) PersistData();
@@ -3827,6 +4024,12 @@ namespace EnhancedSearchAddIn
 
         private void SetStatus(string msg, bool isErr = false)
         {
+            if (_showReadyHint)
+            {
+                _showReadyHint = false;
+                _lblStatus.AccessibleName = null;
+                _toolTip.SetToolTip(_lblStatus, null);
+            }
             _lblStatus.Text = msg;
             _lblStatus.ForeColor = isErr ? ColDanger : ColAccent;
         }

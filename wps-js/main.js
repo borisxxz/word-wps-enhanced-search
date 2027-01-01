@@ -14,7 +14,20 @@
     return null;
   }
 
-  function preferredWidth() {
+  function preferredWidth(api) {
+    // The Linux ribbon runs in a hidden 1 x 1 page. WPS reports application
+    // width in points but takes the task pane width in device pixels.
+    try {
+      var word = typeof api.WpsApplication === 'function' ? api.WpsApplication() : api;
+      var dpi = Number(word.PointsToPixels(72));
+      var windowDip = Number(word.Width) * 96 / 72;
+      if (dpi >= 96 && dpi <= 384 && isFinite(windowDip) && windowDip >= 300) {
+        var desired = Math.max(460, Math.min(540, windowDip * 0.30));
+        // Leave space for the document even when the WPS window is not maximized.
+        var fit = Math.max(300, Math.min(desired, windowDip * 0.42));
+        return Math.round(fit * dpi / 96);
+      }
+    } catch (e) { /* Older hosts can lack the point conversion API. */ }
     try {
       var sw = (window.screen && window.screen.availWidth) || 1440;
       return Math.max(460, Math.min(540, Math.round(sw * 0.30)));
@@ -41,7 +54,7 @@
     }
     if (!tp) {
       tp = app.CreateTaskPane(getBaseUrl() + 'taskpane.html', '增强搜索');
-      var w = preferredWidth();
+      var w = preferredWidth(app);
       try { tp.Width = w; } catch (e) { }
       try { app.PluginStorage.setItem(TASKPANE_KEY, tp.ID); } catch (e) { }
       tp.Visible = true;

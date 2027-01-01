@@ -1,13 +1,13 @@
 ﻿#Requires -Version 5.1
 #Requires -PSEdition Desktop
-# Run in a disposable Office profile, using the host's bitness.
+# Layout runs without Office. For real hosts use a disposable profile and the host's bitness.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Word', 'WPS')][string]$HostApp,
+    [Parameter(Mandatory)][ValidateSet('Word', 'WPS', 'Layout')][string]$HostApp,
     [switch]$AllowTemporaryWpsEntry,
     [ValidatePattern('\A[0-9a-f]{16}\z')][string]$TestId = [guid]::NewGuid().ToString('N').Substring(0, 16),
     [ValidateSet('System', 'Light', 'Dark')][string]$Theme = 'System',
-    [ValidateSet(0, 100, 125, 150, 200)][int]$ScalePercent = 0
+    [ValidateSet(0, 100, 125, 150, 175, 200)][int]$ScalePercent = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,7 +20,11 @@ if ($HostApp -eq 'WPS') {
     $hostExe = $Matches[1]
 } else {
     if ($AllowTemporaryWpsEntry) { throw 'The WPS allowlist option is only for -HostApp WPS.' }
-    $hostExe = (Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WINWORD.EXE').GetValue('').Trim('"')
+    $hostExe = if ($HostApp -eq 'Layout') {
+        Join-Path $PSHOME 'powershell.exe'
+    } else {
+        (Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WINWORD.EXE').GetValue('').Trim('"')
+    }
 }
 if (!(Test-Path -LiteralPath $hostExe -PathType Leaf)) { throw "$HostApp is not installed in this registry view." }
 $bin = [IO.BinaryReader]::new([IO.File]::OpenRead($hostExe))
@@ -69,6 +73,15 @@ try {
                 $matched[$pattern] = $true
             }
         }
+        if ($ScalePercent -and $file.Name -eq 'SearchPaneControl.cs') {
+            # A real point font still uses the machine DPI. Simulate its pixel size as well
+            # as the layout, without changing the system font or double-scaling on high-DPI PCs.
+            $fonts = [regex]'new Font\(("[^"]+"), ([\d.]+F), (FontStyle\.\w+)\)'
+            if (!$fonts.IsMatch($source) -or $fonts.Replace($source, '').Contains('new Font(')) {
+                throw 'Check the test font sizes against the current pane source.'
+            }
+            $source = $fonts.Replace($source, ('new Font($1, $2 * ' + $dpi + 'f / 72f, $3, GraphicsUnit.Pixel)'))
+        }
         $copy = Join-Path $dir $file.Name
         [IO.File]::WriteAllText($copy, $source, [Text.Encoding]::UTF8)
         $copy
@@ -78,12 +91,13 @@ try {
     }
     $out = New-Item -ItemType Directory -Path (Join-Path $dir "native\$arch") -Force
     Copy-Item -LiteralPath $native -Destination $out.FullName
-    $dll = Join-Path $dir "$name.dll"
+    $dll = Join-Path $dir $(if ($HostApp -eq 'Layout') { 'EnhancedSearchAddIn.dll' } else { "$name.dll" })
     & (Join-Path $framework 'csc.exe') /nologo /target:library /platform:anycpu /optimize+ "/out:$dll" `
         /reference:System.dll /reference:System.Core.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
         /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll @sources
     if ($LASTEXITCODE) { throw "Could not compile the private $HostApp test copy." }
 
+    Write-Host "$HostApp $arch $((Get-Item -LiteralPath $hostExe).VersionInfo.FileVersion) test $name (theme $Theme, scale $ScalePercent, 0 means system)"
     $driver = Join-Path $dir 'PaneSmoke.exe'
     $tests = @('office-pane-smoke.cs', 'wps-pane-smoke.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     & (Join-Path $framework 'csc.exe') /nologo /codepage:65001 /target:exe "/platform:$arch" "/out:$driver" `
@@ -92,7 +106,13 @@ try {
         "/reference:$framework\WPF\UIAutomationTypes.dll" @tests
     if ($LASTEXITCODE) { throw 'Could not compile the docked pane driver.' }
 
-    Write-Host "$HostApp $arch $((Get-Item -LiteralPath $hostExe).VersionInfo.FileVersion) test $name (theme $Theme, scale $ScalePercent, 0 means system)"
+    if ($HostApp -eq 'Layout') {
+        # Keep focus checks off the interactive desktop, with no COM registration.
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'pane-layout-smoke.ps1') -Destination $dir
+        & $driver Layout $hostExe $ScalePercent
+        if ($LASTEXITCODE) { throw 'Standalone layout check failed.' }
+        return
+    }
     $target = if ($HostApp -eq 'WPS') { 'WpsWithTemporaryEntry' } else { 'Word' }
     & $driver $target $hostExe $dll $connect $pane
     if ($LASTEXITCODE) { throw "$HostApp pane test failed." }

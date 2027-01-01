@@ -54,6 +54,7 @@ internal static partial class OfficePaneSmoke
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsProcessDPIAware();
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect rect);
     [StructLayout(LayoutKind.Sequential)]
     struct Rect { public int Left, Top, Right, Bottom; }
@@ -328,6 +329,8 @@ internal static partial class OfficePaneSmoke
             GetWindowRect(owner, out bounds);
             var focus = Focus();
             Console.WriteLine("Window {0} width {1}, focus {2} {3}", window, bounds.Right - bounds.Left, focus, ClassName(focus));
+            Console.WriteLine("Visible WinForms editors {0}, lists {1}",
+                VisibleChildren(owner, pid, ".EDIT.").Count, VisibleChildren(owner, pid, ".SysListView32.").Count);
             if (list != null)
             {
                 var results = Handle(list);
@@ -359,13 +362,17 @@ internal static partial class OfficePaneSmoke
             doc.Range(0, 2).HighlightColorIndex = original;
             if (first) doc.Range(last, last + 2).HighlightColorIndex = 5;
             doc.Range(last, last + term.Length).Select();
+            var opened = Stopwatch.StartNew();
+            long ribbonMs = -1;
             try
             {
                 if (wps) ToggleWpsPane(owner, pid);
                 else ShowWordPane();
+                ribbonMs = opened.ElapsedMilliseconds;
 
                 // Let the add-in focus the editor. Never repair a missed initial focus before Enter.
                 WaitFor(() => ClassName(Focus()).Contains(".EDIT."), "No editor focused after opening the ribbon pane.");
+                Console.WriteLine("Ribbon command returned at {0} ms, editor focus observed at {1} ms", ribbonMs, opened.ElapsedMilliseconds);
                 query = AutomationElement.FromHandle(Focus());
                 Require(query.Current.Name == "Search Query" && Query == Focus(), "Wrong initial focus.");
                 WaitFor(() => QuerySelected(term), "Expected the document selection to fill the query and be fully selected.");
@@ -377,6 +384,12 @@ internal static partial class OfficePaneSmoke
                 WaitFor(() => SendMessage(Handle(list), 0x1004, IntPtr.Zero, IntPtr.Zero).ToInt32() == (first ? 2 : 1),
                     "Enter did not list the expected matches.");
                 WaitFor(() => Selected(0), "Enter did not select the first match in the active document.");
+                try
+                {
+                    Console.WriteLine("Window DPI: frame {0}, query {1}, list {2}",
+                        GetDpiForWindow(owner), GetDpiForWindow(Query), GetDpiForWindow(Handle(list)));
+                }
+                catch (EntryPointNotFoundException) { Console.WriteLine("Window DPI unavailable on this Windows version."); }
                 if (first)
                 {
                     int top = (int)doc.ActiveWindow.VerticalPercentScrolled;
@@ -390,6 +403,7 @@ internal static partial class OfficePaneSmoke
             }
             catch
             {
+                Console.WriteLine("Elapsed since ribbon request {0} ms, command returned at {1} ms (-1 if pending)", opened.ElapsedMilliseconds, ribbonMs);
                 try { Diagnose(); } catch { }
                 throw;
             }
@@ -648,7 +662,12 @@ internal static partial class OfficePaneSmoke
     static void StartWorker(string desktop, string prog, string host)
     {
         string args = "Worker " + desktop + " " + prog + " \"" + host + "\"";
-        var pi = Launch(desktop, Assembly.GetExecutingAssembly().Location, args);
+        RunWorker(desktop, Assembly.GetExecutingAssembly().Location, args);
+    }
+
+    static void RunWorker(string desktop, string executable, string args)
+    {
+        var pi = Launch(desktop, executable, args);
         int exit;
         try
         {
@@ -665,12 +684,23 @@ internal static partial class OfficePaneSmoke
         try
         {
             if (args.Length == 4 && args[0] == "Worker") return Worker(args[1], args[2], args[3]);
-            Require(args.Length == 5 && (args[0] == "Word" || args[0] == "WpsWithTemporaryEntry"), "Invalid arguments.");
+            bool layout = args.Length == 3 && args[0] == "Layout";
+            Require(layout || (args.Length == 5 && (args[0] == "Word" || args[0] == "WpsWithTemporaryEntry")), "Invalid arguments.");
             string desktop = "EsTest" + Guid.NewGuid().ToString("N");
             var handle = CreateDesktop(desktop, IntPtr.Zero, IntPtr.Zero, 0, 0x01ff, IntPtr.Zero);
             if (handle == IntPtr.Zero) throw new Win32Exception();
             try
             {
+                if (layout)
+                {
+                    Require(Path.GetFileName(args[1]).Equals("powershell.exe", StringComparison.OrdinalIgnoreCase) &&
+                        Regex.IsMatch(args[2], @"\A\d{1,3}\z"), "Invalid layout worker.");
+                    string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pane-layout-smoke.ps1");
+                    RunWorker(desktop, args[1], "-NoProfile -STA -ExecutionPolicy Bypass -File \"" + script +
+                        "\" -TestDesktop " + desktop + " -ExpectedScalePercent " + args[2]);
+                    Require(File.Exists(WorkerLog), "Missing layout test report.");
+                    return 0;
+                }
                 using (var registration = new Registration(args[2]))
                 {
                     registration.Register(new Guid(args[3]), new Guid(args[4]));
@@ -679,7 +709,7 @@ internal static partial class OfficePaneSmoke
                     else TestWps(desktop, prog);
                 }
             }
-            finally { CloseDesktop(handle); }
+            finally { if (!CloseDesktop(handle)) throw new Win32Exception(); }
             Console.WriteLine("PASS host exited and temporary registration removed");
             return 0;
         }

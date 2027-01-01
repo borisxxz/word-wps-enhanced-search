@@ -948,6 +948,15 @@
     });
   }
 
+  function focusSearchInput(id) {
+    var input = $(id);
+    if (input.disabled) return;
+    input.focus();
+    input.select();
+    // An already focused field can be outside the filter scroller after a wheel gesture.
+    if (input.scrollIntoView) input.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   function focusAndAutoFillQuery() {
     document.querySelector('.tab-btn[data-tab="search"]').click();
     if (state.mode !== 'formatOnly') {
@@ -957,11 +966,9 @@
           $('txtQuery').value = sel;
           scheduleValidate();
         }
-        $('txtQuery').focus();
-        $('txtQuery').select();
+        focusSearchInput('txtQuery');
       }).catch(function () {
-        $('txtQuery').focus();
-        $('txtQuery').select();
+        focusSearchInput('txtQuery');
       });
     }
   }
@@ -989,11 +996,11 @@
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         document.querySelector('.tab-btn[data-tab="search"]').click();
-        $('txtQuery').focus(); $('txtQuery').select();
+        focusSearchInput('txtQuery');
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'h') {
         e.preventDefault();
         document.querySelector('.tab-btn[data-tab="search"]').click();
-        $('txtReplace').focus(); $('txtReplace').select();
+        focusSearchInput('txtReplace');
       } else if (e.altKey && e.key.toLowerCase() === 'c') {
         e.preventDefault();
         if (!$('chkIgnoreCase').disabled) {

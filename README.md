@@ -16,7 +16,9 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 下图展示已发布界面。开发分支的 Windows 原生面板和 WPS JS 面板均已改用固定搜索操作栏，滚动筛选条件时仍能搜索、高亮和清除高亮。标签支持左右方向键切换。WPS JS 命中列表支持上下方向键、Home / End 移动焦点，按 Enter 或空格定位。
 
-开发者可在构建后用 `powershell -NoProfile -STA -File tests/pane-layout-smoke.ps1` 验证原生面板。脚本在 240、320、480、640 像素宽度之间切换，检查中英文按钮、焦点、空列表和带滚动条的结果列表。已安装 Microsoft Edge 和 Playwright 时，用 `node tests/taskpane-smoke.cjs` 在离线模拟文档上验证 WPS JS 面板。两项检查均无需启动 Office。
+Windows 面板较矮时，语言切换会移到状态栏。批量清洗、提取标注和正则语法页可上下滚动，给编辑框与预览留出空间。窄窗中，快捷宏改为两列，搜索选项和格式字段会换行。部分按钮使用短标签，屏幕阅读器仍可读出完整操作名。结果区放不下完整提示时会保留关键操作，悬停可查看完整说明。
+
+WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖动分隔线后，收起再展开同一面板会保留手调宽度。两端滚动筛选条件后，按 `Ctrl+F` 或 `Ctrl+H` 可把查找框或替换框带回视野。
 
 | 搜索替换（正则 + 中文宏 + 7 色高亮） | 批量多规则清洗 & 具体命中预演 |
 | :---: | :---: |
@@ -133,13 +135,19 @@ Node 测试和 Windows 双架构冒烟测试使用合成文档核对切换、定
 
 ### Windows Word 与 WPS 停靠面板验收
 
+构建后可先运行 [独立布局检查](tests/pane-layout-smoke.ps1)。脚本切换七组窗口尺寸，宽度为 240 至 640 DIP，高度为 300 至 720 DIP，检查中英文按钮、焦点、编辑区、预览以及空列表和 60 行列表。它还会展开全部筛选条件，在三组尺寸间切换，核对选项、输入值和键盘操作，并检查切换语言和调整尺寸后是否保留未命中提示与错误信息。
+
+直接运行布局检查会加载已构建的 DLL，在当前桌面的屏幕外测试焦点。日常开发建议用下方的 `-HostApp Layout` 命令。它从源码编译临时副本，在独立桌面模拟不同缩放和主题，退出时清理临时目录。两种方式均无需启动 Office 或注册加载项。各轮建议依次运行。
+
+已安装 Microsoft Edge 和 Playwright 时，运行 `node tests/taskpane-smoke.cjs` 可在离线模拟文档上验证 WPS JS 面板。
+
 在允许加载本地 COM 插件的隔离测试配置中，用与宿主位数相同的 Windows PowerShell 5.1 运行 [live-office-pane.ps1](tests/live-office-pane.ps1)。需要图形桌面。脚本在独立桌面启动新进程，单独编译插件副本并隔离插件配置和日志。它在当前用户下临时注册随机 COM 标识和 Word 加载项键，禁用自动加载，只连接测试实例。原有 [Word 命令](tests/live-word-pane.ps1) 仍可用。
 
 WPS 测试还需明确指定 `-AllowTemporaryWpsEntry`。独立桌面仍共享当前用户的注册表。脚本只在已有的 `HKCU\Software\Kingsoft\Office\WPS\AddinsWL` 下添加本次测试标识，拒绝覆盖既有项。正常返回和捕获异常时都会清理并核对，请让脚本自行退出。此测试适用于提供中文功能区和多标签窗口的 Windows WPS，未覆盖正式插件安装和自动加载。
 
 两种宿主都从真实功能区打开面板。脚本先选中文末的“甲方”，检查查询框自动聚焦并全选，按回车定位文首，再按向下键定位文末并核对窗口滚动。随后检查查询框、结果列表和下拉菜单的 Esc，核对两份文档的高亮提示、实际颜色及正文是否保持原样。WPS 还会验证上一标签的搜索结果不能高亮新文档中相同位置的同词，并在关闭初始文档后继续使用原面板。
 
-默认跟随系统设置。`-Theme Dark -ScalePercent 150` 等参数只替换测试副本的配色和 DPI 输入。测试不切换用户桌面，按键只发送给已核对进程和焦点的测试控件。
+默认跟随系统设置。测试副本可用 `-Theme Light` 或 `-Theme Dark` 指定配色，`-ScalePercent` 支持 100、125、150、175、200，同时模拟布局尺寸和字体像素大小。日志另列窗口实际 DPI。模拟不会更改系统缩放，跨屏及真实高 DPI 仍需在对应环境验证。宿主测试不切换用户桌面，按键只发送给已核对进程和焦点的测试控件。
 
 ### 运行测试
 ```powershell
@@ -148,6 +156,7 @@ node --test tests/search-engine.test.js
 node tests/taskpane-smoke.cjs
 powershell -ExecutionPolicy Bypass -File .\tests\native-arch-smoke.ps1 -RequireX86
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\pane-layout-smoke.ps1
+powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-office-pane.ps1 -HostApp Layout -Theme Dark -ScalePercent 200
 # 以下检查分别启动真实宿主
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp Word
 powershell -NoProfile -STA -ExecutionPolicy Bypass -File .\tests\live-range-smoke.ps1 -HostApp WPS

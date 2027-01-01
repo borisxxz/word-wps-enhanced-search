@@ -6,6 +6,28 @@ const assert = require('node:assert/strict');
 const installSyntheticWps = require('./synthetic-wps.cjs');
 const paneUrl = pathToFileURL(path.resolve(__dirname, '../core/ui/index.html')).href;
 
+async function checkSearchViewport(page, lang, width, height) {
+  const size = `${lang} ${width}x${height}`;
+  const results = page.locator('#resultsList');
+  assert.equal(await results.locator('.empty-box').count(), 1);
+  assert.equal(await results.evaluate(el => el.scrollHeight <= el.clientHeight + 1), true,
+    `${size} empty results message needs scrolling`);
+  for (const [key, id] of [['f', 'txtQuery'], ['h', 'txtReplace']]) {
+    // Scrolling with the mouse does not blur the focused input.
+    await page.focus('#' + id);
+    await page.locator('.search-controls-scroll').evaluate((el, key) => {
+      el.scrollTop = key === 'f' ? el.scrollHeight : 0;
+    }, key);
+    await page.keyboard.press('Control+' + key);
+    assert.equal(await page.locator('#' + id).evaluate(el => {
+      const box = el.getBoundingClientRect();
+      const view = el.closest('.search-controls-scroll').getBoundingClientRect();
+      const label = el.labels[0].getBoundingClientRect();
+      return document.activeElement === el && label.top >= view.top && box.bottom <= view.bottom;
+    }), true, `${size} Ctrl+${key} should reveal the whole field`);
+  }
+}
+
 async function testWpsSwitch(browser, colorScheme) {
   const page = await browser.newPage({ viewport: { width: 360, height: 720 }, colorScheme, offline: true });
   const errors = [];
@@ -120,8 +142,10 @@ async function testWpsSwitch(browser, colorScheme) {
 (async () => {
   const browser = await chromium.launch({channel:'msedge', headless:true});
   try {
-    for (const [width,height,colorScheme] of [[320,550,'light'], [400,760,'dark'], [630,820,'light']]) {
-      const page = await browser.newPage({ viewport: {width,height}, colorScheme, reducedMotion:'reduce', offline:true });
+    for (const [width,height,colorScheme,deviceScaleFactor] of [
+      [334,464,'dark',1.5], [460,596,'light',2], [320,550,'light',1], [400,760,'dark',1], [630,820,'light',1]
+    ]) {
+      const page = await browser.newPage({ viewport: {width,height}, deviceScaleFactor, colorScheme, reducedMotion:'reduce', offline:true });
       const errors=[];
       page.on('pageerror', e => errors.push(e.message));
       page.setDefaultTimeout(20000);
@@ -129,6 +153,7 @@ async function testWpsSwitch(browser, colorScheme) {
       await page.waitForSelector('[aria-selected=true]');
       for (const lang of ['zh-CN','en-US']) {
         assert.equal(await page.locator('html').getAttribute('lang'),lang);
+        await checkSearchViewport(page, lang, width, height);
         assert.match(await page.textContent('#batchSummary'),lang === 'zh-CN' ? /预演/ : /Dry-Run Count/);
         assert.equal(await page.evaluate(() => {
           const chip = document.querySelector('#regexCatChips [aria-pressed="true"]');
@@ -155,6 +180,8 @@ async function testWpsSwitch(browser, colorScheme) {
         assert.deepEqual(await actions.boundingBox(), initial);
         await page.click('#btnSearch');
         const matches = page.locator('.result-item');
+        assert.equal(await matches.first().evaluate(el => el.offsetHeight <= el.parentElement.clientHeight), true,
+          `${lang} ${width}x${height} first sample result should fit`);
         await matches.first().press('ArrowDown');
         assert.equal(await page.locator('.result-item:focus').getAttribute('data-idx'),'1');
         assert.equal(await page.locator('.result-item[tabindex="0"]').count(),1);
@@ -211,7 +238,7 @@ async function testWpsSwitch(browser, colorScheme) {
       await page.click('#btnLangToggle');
       assert.equal(await page.inputValue('#txtBatchRules'), editedRules, 'A built-in comment does not make a saved profile a default');
       assert.deepEqual(errors,[]);
-      console.log('PASS', width, height, colorScheme);
+      console.log('PASS', width, height, colorScheme, 'DPR', deviceScaleFactor);
       await page.close();
     }
     for (const theme of ['light', 'dark']) await testWpsSwitch(browser, theme);

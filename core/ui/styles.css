@@ -64,9 +64,11 @@ html, body {
 .tab-pane-split { padding: 8px 10px; gap: 8px; overflow: hidden; }
 .search-controls-scroll {
   flex: 0 1 auto; min-height: 0; max-height: 61%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+  /* Keep the field label and focus outline visible when scrolling back with Ctrl+F or Ctrl+H. */
+  scroll-padding: 28px 0 4px;
 }
 .results-pane {
-  flex: 1 1 35%; min-height: 96px; display: flex; flex-direction: column;
+  flex: 1 1 35%; min-height: 124px; display: flex; flex-direction: column;
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 8px; overflow: hidden;
 }
@@ -295,10 +297,18 @@ input[type="text"], input[type="number"], textarea, select { border-color: var(-
   .search-actions .btn { flex: 1; font-size: 12px; }
   #btnHighlight { flex: 1.2; }
 }
-@media (max-height: 400px) {
+/* Leave room for the query and the first result in a short docked pane. */
+@media (max-height: 560px) {
+  .topbar { padding-block: 4px; }
+  .tab-btn { padding-block: 5px; }
   #pane-search { overflow-y: auto; }
+  .tab-pane-split { gap: 6px; }
   .search-controls-scroll { min-height: 110px; }
-  .results-pane { min-height: 124px; }
+  .search-controls-scroll .card { gap: 5px; padding-block: 6px; }
+  .mode-pill { min-height: 30px; }
+  .results-pane { padding: 6px; }
+  .results-header { padding-bottom: 4px; margin-bottom: 4px; }
+  .empty-box { padding: 8px; }
 }
 @media (prefers-color-scheme: dark) {
   :root {

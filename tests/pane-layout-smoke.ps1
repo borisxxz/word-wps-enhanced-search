@@ -1,4 +1,8 @@
-param([string]$BinDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\win-com'))
+param(
+    [string]$BinDir = (Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\win-com'),
+    [int]$ExpectedScalePercent = 0,
+    [ValidatePattern('\AEsTest[0-9a-f]{32}\z')][string]$TestDesktop
+)
 # No COM host, real document, account, installation or persisted settings required.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -6,11 +10,51 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class PaneScrollStyle {
+    [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(int tid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern bool GetUserObjectInformation(IntPtr obj, int index, System.Text.StringBuilder value, int size, out int needed);
+    public static bool OnDesktop(string name) {
+        int needed;
+        var value = new System.Text.StringBuilder(128);
+        return GetUserObjectInformation(GetThreadDesktop(GetCurrentThreadId()),2,value,value.Capacity*2,out needed)
+            && value.ToString() == name;
+    }
     [DllImport("user32.dll", EntryPoint="GetWindowLongW")]
     private static extern int GetWindowLong(IntPtr window, int index);
     public static bool Horizontal(IntPtr window) { return (GetWindowLong(window, -16) & 0x00100000) != 0; }
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, uint flags);
+    public static bool Resize(IntPtr window, int w, int h) {
+        // WinForms caps managed form sizes at the monitor's tracking limit. Size the
+        // borderless test window without moving, activating or changing its z-order.
+        return SetWindowPos(window, IntPtr.Zero, 0, 0, w, h, 0x02 | 0x04 | 0x10);
+    }
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr window);
+    public static uint Dpi(IntPtr window) {
+        try { return GetDpiForWindow(window); }
+        catch (EntryPointNotFoundException) { return 0; }
+    }
 }
 '@
+$report = $null
+if ($TestDesktop) {
+    if (![PaneScrollStyle]::OnDesktop($TestDesktop) -or (Split-Path -Leaf $PSScriptRoot) -notmatch '^EsPane[0-9a-f]{16}$') {
+        throw 'Expected the private layout worker and test directory.'
+    }
+    $BinDir = $PSScriptRoot
+    $path = Join-Path $BinDir 'pane-worker.log'
+    [IO.File]::Open($path, 'CreateNew', 'Write').Dispose()
+    $report = $path
+    [IO.File]::AppendAllText($report, "PASS private layout desktop`r`n")
+}
+function Write-LayoutResult([string]$line) {
+    if ($report) { [IO.File]::AppendAllText($report, "$line`r`n") }
+    else { Write-Output $line }
+}
+trap {
+    if ($report) { Write-LayoutResult "$_ $($_.InvocationInfo.PositionMessage)" }
+    break
+}
 function Assert-ListFits([Windows.Forms.ListView]$list, [string]$name) {
     [Windows.Forms.Application]::DoEvents()
     $used = ($list.Columns | Measure-Object -Property Width -Sum).Sum
@@ -20,12 +64,86 @@ function Assert-ListFits([Windows.Forms.ListView]$list, [string]$name) {
     }
 }
 function Assert-InView([Windows.Forms.Control]$control, [string]$name) {
+    if (!$control.Visible -or $control.ClientSize.Width -le 0 -or $control.ClientSize.Height -le 0) {
+        throw "$name is missing at $size, Chinese=$zh"
+    }
     $area = $control.RectangleToScreen($control.ClientRectangle)
     for ($parent = $control.Parent; $parent; $parent = $parent.Parent) {
         if (!$parent.RectangleToScreen($parent.ClientRectangle).Contains($area)) {
-            throw "$name is clipped by $($parent.GetType().Name) at $width px, Chinese=$zh"
+            throw "$name is clipped by $($parent.GetType().Name) at $size, Chinese=$zh"
         }
     }
+}
+function Assert-ButtonText([Windows.Forms.Button]$button) {
+    $textSize = [Windows.Forms.TextRenderer]::MeasureText($button.Text, $button.Font, [Drawing.Size]::Empty,
+        [Windows.Forms.TextFormatFlags]'NoPrefix,NoPadding,SingleLine')
+    $needed = $textSize.Width + $button.Padding.Horizontal + 4
+    if ($button.Image) { $needed += $button.Image.Width + 4 }
+    if (!$button.Text.Trim() -or $needed -gt $button.ClientSize.Width -or $textSize.Height -gt $button.ClientSize.Height) {
+        throw "Clipped '$($button.Text)' at $size, Chinese=$zh, width=$needed, client=$($button.ClientSize)"
+    }
+}
+function Assert-Reachable([string]$field, [int]$lines = 1) {
+    $control = $type.GetField($field, $flags).GetValue($pane)
+    if ($control.ClientSize.Height -lt $lines * $control.Font.Height) {
+        throw "$field needs $lines lines at $size, Chinese=$zh, client=$($control.ClientSize), line=$($control.Font.Height)"
+    }
+    if (!$control.Focus()) {
+        throw "$field focus failed at $size, Chinese=$zh, visible=$($control.Visible), enabled=$($control.Enabled), canFocus=$($control.CanFocus), paneFocused=$($pane.ContainsFocus), active=$($pane.ActiveControl.AccessibleName)"
+    }
+    [Windows.Forms.Application]::DoEvents()
+    Assert-InView $control $field
+    if ($control -is [Windows.Forms.Button]) { Assert-ButtonText $control }
+}
+function Get-PaneField([string]$name) { $type.GetField($name, $flags).GetValue($pane) }
+function Assert-Hint([string]$field, [string]$pattern) {
+    $label = Get-PaneField $field
+    $bounds = [Drawing.Size]::new($label.ClientSize.Width, [int]::MaxValue)
+    $needed = [Windows.Forms.TextRenderer]::MeasureText($label.Text, $label.Font, $bounds,
+        [Windows.Forms.TextFormatFlags]'NoPrefix,WordBreak')
+    if (!$label.Visible -or $label.Text -notmatch $pattern -or $needed.Width -gt $label.ClientSize.Width -or
+        $needed.Height -gt $label.ClientSize.Height) {
+        throw "Unreadable $field '$($label.Text)' at $size, Chinese=$zh, needs $needed, client=$($label.ClientSize)"
+    }
+    if ($label.AccessibleName -ne $label.Text -and
+        ((Get-PaneField '_toolTip').GetToolTip($label) -ne $label.AccessibleName -or !$label.AccessibleName)) {
+        throw "Missing full text for $field at $size"
+    }
+}
+function Assert-ExpandedFilters {
+    $macros = Get-PaneField '_macroButtons'
+    if ($macros.Count -ne 12) { throw 'Missing macro shortcuts' }
+    foreach ($button in $macros) {
+        if (!$button.Visible) { throw 'Macro group did not expand' }
+        Assert-ButtonText $button
+    }
+    foreach ($id in '_cboHlColor','_cboAnnoHlColor') {
+        $box = Get-PaneField $id
+        foreach ($color in $box.Items) {
+            $textWidth = [Windows.Forms.TextRenderer]::MeasureText($color, $box.Font, [Drawing.Size]::Empty,
+                [Windows.Forms.TextFormatFlags]'NoPrefix,NoPadding,SingleLine').Width
+            if ($textWidth + $box.ItemHeight + 4 * $scale -gt $box.DropDownWidth) {
+                throw "Color name '$color' does not fit in $id at $size"
+            }
+        }
+    }
+    foreach ($id in '_cboMode','_cboTemplates','_cboFuzzyDist','_cboFmtBold','_cboFmtItalic','_cboFmtUnderline','_cboFmtHl') {
+        $box = Get-PaneField $id
+        if (!$box.Parent.ClientRectangle.Contains($box.Bounds)) {
+            throw "Clipped dropdown $id at $size, Chinese=$zh"
+        }
+    }
+    foreach ($id in '_chkIgnoreCase','_chkMultiline','_chkSelectionOnly','_chkFullHalf','_chkPuncSpace','_chkScTc',
+        '_chkScopeBody','_chkScopeTables','_chkScopeHeaders','_chkScopeTextBoxes','_chkScopeFootnotes','_chkEnableFormat') {
+        $check = Get-PaneField $id
+        if (!$check.Visible -or $check.Width -lt $check.PreferredSize.Width -or $check.AccessibleName -ne $check.Text) {
+            throw "Clipped or untranslated $id at $size, Chinese=$zh"
+        }
+    }
+    foreach ($id in '_cboTemplates','_btnRepAll','_chkScopeHeaders','_chkEnableFormat','_cboFmtUnderline','_cboFmtHl','_txtFmtMaxSz') {
+        Assert-Reachable $id
+    }
+    if ($scroll.HorizontalScroll.Visible) { throw "Filters scroll horizontally at $size" }
 }
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BinDir 'EnhancedSearchAddIn.dll'))
 $pane = [EnhancedSearchAddIn.SearchPaneControl]::new()
@@ -33,11 +151,19 @@ $hostForm = [System.Windows.Forms.Form]::new()
 try {
     $hostForm.Controls.Add($pane)
     $hostForm.StartPosition = 'Manual'
+    $hostForm.FormBorderStyle = 'None'
+    $hostForm.MaximumSize = [Drawing.Size]::new(4096,4096)
     $hostForm.Location = [Drawing.Point]::new(-16000,-16000)
     $hostForm.ShowInTaskbar = $false
     $hostForm.Show()
     $flags = [Reflection.BindingFlags]'NonPublic,Instance'
     $type = $pane.GetType()
+    $scale = $type.GetField('_scale', $flags).GetValue($pane)
+    Write-LayoutResult "Window DPI=$([PaneScrollStyle]::Dpi($pane.Handle)), layout scale=$scale, font height=$($pane.Font.Height) px"
+    if ($ExpectedScalePercent -and ($scale * 100 -ne $ExpectedScalePercent -or
+        $pane.Font.Unit -ne 'Pixel' -or $pane.Font.Size -ne 12 * $scale)) {
+        throw 'The test copy must scale both dimensions and the 9 pt base font.'
+    }
     $tabs = $type.GetField('_navBtns', $flags).GetValue($pane)
     $pages = $type.GetField('_pages', $flags).GetValue($pane)
     $search = $type.GetField('_btnSearch',$flags).GetValue($pane)
@@ -51,9 +177,17 @@ try {
     $rules = $type.GetField('_txtBatchRules', $flags).GetValue($pane)
     $retry = $type.GetField('_focusTimer', $flags).GetValue($pane)
     $lists = @('_lvResults','_lvBatchPreview')
-    # Shrinking after a wide layout can leave a stale Win32 horizontal scrollbar.
-    foreach ($width in 480,240,640,320) {
-        $hostForm.ClientSize = [Drawing.Size]::new($width,720)
+    $exports = @($pages[2].Controls[0].Controls | ForEach-Object { $_.Controls } | Where-Object {
+        $_ -is [Windows.Forms.Button] -and $_.AccessibleName -match ' (TXT|CSV)$'
+    })
+    if ($exports.Count -ne 2) { throw 'Expected TXT and CSV actions' }
+    # Sizes in 96-DPI units. A short pane used to keep the splitter at its previous width.
+    foreach ($size in '480x720','240x360','640x720','240x300','320x320','240x720','320x720') {
+        $width,$height = $size.Split('x')
+        $pixels = [Drawing.Size]::new(([int]$width*$scale),([int]$height*$scale))
+        if (![PaneScrollStyle]::Resize($hostForm.Handle, $pixels.Width, $pixels.Height) -or $pane.ClientSize -ne $pixels) {
+            throw "Could not size the pane to $size at scale $scale, got $($pane.ClientSize)"
+        }
         foreach ($zh in $true,$false) {
             $type.GetField('_isZh',$flags).SetValue($pane,$zh)
             [void]$type.GetMethod('ApplyLanguage',$flags).Invoke($pane,@($false))
@@ -61,18 +195,29 @@ try {
                 $tabs[$index].PerformClick()
                 [Windows.Forms.Application]::DoEvents()
                 if (!$pages[$index].Visible -or ($pages | Where-Object Visible).Count -gt 1) { throw 'Page selection failed' }
+                if ($pages[$index].HorizontalScroll.Visible) { throw "Page $index scrolls horizontally at $size" }
                 if ($tabs[$index].AccessibleName -ne $tabs[$index].Text) { throw 'Incorrect localized accessible name' }
+                Assert-InView $tabs[$index] "Tab $index"
+                Assert-InView ($type.GetField('_btnLang', $flags).GetValue($pane)) 'Language toggle'
                 if ($index -lt 2) {
                     $list = $type.GetField($lists[$index], $flags).GetValue($pane)
                     Assert-ListFits $list $lists[$index]
-                    if ($index -eq 1) {
-                        if ($rules.ClientSize.Height -lt $rules.Font.Height -or $pages[1].HorizontalScroll.Visible) {
-                            throw "Batch editor does not fit at $width px"
+                    if ($index -eq 0) {
+                        Assert-InView $list 'Search results'
+                        Assert-Hint '_lblEmptyResults' 'Enter'
+                        Assert-Hint '_lblStatus' 'Ctrl\+F'
+                        if ([int]$width -ge 480 -and (Get-PaneField '_lblStatus').Text -notmatch 'Shift\+F3') {
+                            throw "Ready hint did not expand at $size"
                         }
-                        $pages[1].ScrollControlIntoView($list)
-                        Assert-InView $list 'Batch preview'
-                        $pages[1].ScrollControlIntoView($rules)
-                        Assert-InView $rules 'Batch rules'
+                        if ([int]$height -le 360 -and (Get-PaneField '_lblEmptyResults').AccessibleName -notmatch 'Enter') {
+                            throw "Missing accessible search hint at $size"
+                        }
+                        Assert-InView ($type.GetField('_btnClrHl',$flags).GetValue($pane)) 'Clear highlights'
+                    } else {
+                        Assert-Reachable '_lvBatchPreview' 3
+                        Assert-Hint '_lblBatchEmpty' 'Preview|\u9884\u6f14'
+                        Assert-Reachable '_txtBatchRules' 2
+                        Assert-Reachable '_btnRunBatch'
                     }
                     $list.BeginUpdate()
                     try {
@@ -82,6 +227,23 @@ try {
                     } finally { $list.EndUpdate() }
                     Assert-ListFits $list $lists[$index]
                     $list.Items.Clear()
+                } elseif ($index -eq 2) {
+                    Assert-Reachable '_txtExtractPreview' 3
+                    Assert-Reachable '_txtComment'
+                    Assert-Reachable '_btnAnnoComment'
+                    Assert-Reachable '_chkWithLoc'
+                    foreach ($button in $exports) {
+                        Assert-ButtonText $button
+                        $format = $button.AccessibleName.Substring($button.AccessibleName.Length - 3)
+                        if (!$button.Text.Contains($format) -or (!$zh -and $button.AccessibleName -ne "Export $format")) {
+                            throw "Ambiguous $format export at $size, Chinese=$zh"
+                        }
+                    }
+                } else {
+                    Assert-Reachable '_lvRegexRef' 4
+                    Assert-Reachable '_btnInsertRegexQuery'
+                    Assert-Reachable '_btnInsertRegexReplace'
+                    Assert-Reachable '_txtRegexFilter'
                 }
             }
             $tabs[0].Focus() | Out-Null
@@ -93,6 +255,9 @@ try {
             }
             if (!$search.Visible -or $search.Parent.Parent -ne $split.Panel1 -or $search.Parent.Bottom -gt $split.Panel1.Height) { throw 'Primary actions are not pinned' }
             Assert-InView $search 'Search button'
+            foreach ($id in '_btnSearch','_btnHl','_btnClrHl','_btnRepOne','_btnRepAll','_btnToggleOpts','_btnToggleFmt') {
+                Assert-ButtonText ($type.GetField($id, $flags).GetValue($pane))
+            }
             foreach ($button in $queryButtons) {
                 if (!$button.Parent.ClientRectangle.Contains($button.Bounds)) { throw "Clipped query button: $($button.Text)" }
             }
@@ -101,15 +266,50 @@ try {
             if (!$query.Focused -or $query.SelectedText -ne 'test' -or $retry.Enabled) { throw 'Expected immediate query focus and select-all' }
             Assert-InView $query 'Focused query'
             $query.Clear()
+            $hint = Get-PaneField '_lblQueryPlaceholder'
+            if (!$hint.Visible -or !$hint.Parent.ClientRectangle.Contains($hint.Bounds)) {
+                throw "Query placeholder is clipped at $size, Chinese=$zh"
+            }
             if ($env:SEARCH_SCREENSHOTS) {
                 $bmp = [Drawing.Bitmap]::new($pane.Width,$pane.Height)
                 try {
                     $pane.DrawToBitmap($bmp,$pane.ClientRectangle)
-                    $bmp.Save((Join-Path $env:SEARCH_SCREENSHOTS "native-$width-$zh.png"),[Drawing.Imaging.ImageFormat]::Png)
+                    $bmp.Save((Join-Path $env:SEARCH_SCREENSHOTS "native-$size-$zh.png"),[Drawing.Imaging.ImageFormat]::Png)
                 } finally { $bmp.Dispose() }
             }
-            Write-Output "PASS width=$width Chinese=$zh"
+            Write-LayoutResult "PASS size=$size Chinese=$zh"
         }
+    }
+    # Keep all groups open while resizing. Narrow mode must retain values, focus and tab order.
+    foreach ($id in '_btnToggleMacros','_btnToggleOpts','_btnToggleFmt') { (Get-PaneField $id).PerformClick() }
+    $scroll = Get-PaneField '_searchScroll'
+    $underline = Get-PaneField '_cboFmtUnderline'
+    $underline.SelectedIndex = 2
+    $style = Get-PaneField '_txtFmtStyle'
+    $style.Text = 'Draft style'
+    foreach ($size in '240x360','480x720','320x320') {
+        $width,$height = $size.Split('x')
+        [void]$style.Focus()
+        if (![PaneScrollStyle]::Resize($hostForm.Handle, ([int]$width*$scale), ([int]$height*$scale)) -or !$style.Focused) {
+            throw "Resizing to $size lost focus"
+        }
+        foreach ($zh in $true,$false) {
+            $type.GetField('_isZh',$flags).SetValue($pane,$zh)
+            [void]$type.GetMethod('ApplyLanguage',$flags).Invoke($pane,@($false))
+            if ($style.Text -ne 'Draft style' -or $underline.SelectedIndex -ne 2) { throw "Lost filters at $size" }
+            Assert-ExpandedFilters
+            foreach ($key in 'Control,F','Control,H') {
+                $field = if ($key -eq 'Control,F') { $query } else { Get-PaneField '_txtReplace' }
+                [void]$field.Focus()
+                $scroll.AutoScrollPosition = [Drawing.Point]::new(0, $scroll.DisplayRectangle.Height)
+                $argsForKey = @([Windows.Forms.Message]::new(), [Windows.Forms.Keys]$key)
+                if (!$type.GetMethod('ProcessCmdKey',$flags).Invoke($pane,$argsForKey) -or !$field.Focused) {
+                    throw "Focus shortcut failed for $key"
+                }
+                Assert-InView $field $key
+            }
+        }
+        Write-LayoutResult "PASS expanded macros, options, formats and focus at $size in both languages"
     }
     $tabs[1].PerformClick()
     $profile = $type.GetField('_txtProfileName', $flags).GetValue($pane)
@@ -119,6 +319,29 @@ try {
     if ($profile.Text -ne 'Draft' -or $rules.Text -ne 'input => output') {
         throw 'Language switch reset the batch draft'
     }
+    # An empty search or preview is distinct from the initial instructions.
+    $type.GetField('_resultOptions',$flags).SetValue($pane,'{}')
+    $type.GetField('_batchSummaryIsDefault',$flags).SetValue($pane,$false)
+    $type.GetMethod('SetStatus',$flags).Invoke($pane,@('Test error',$true))
+    foreach ($size in '240x300','640x720') {
+        $width,$height = $size.Split('x')
+        if (![PaneScrollStyle]::Resize($hostForm.Handle, ([int]$width*$scale), ([int]$height*$scale))) {
+            throw "Could not resize to $size for empty results"
+        }
+        foreach ($zh in $true,$false) {
+            $type.GetField('_isZh',$flags).SetValue($pane,$zh)
+            [void]$type.GetMethod('ApplyLanguage',$flags).Invoke($pane,@($false))
+            foreach ($index in 0,1) {
+                $tabs[$index].PerformClick()
+                [Windows.Forms.Application]::DoEvents()
+                $field = if ($index -eq 0) { '_lblEmptyResults' } else { '_lblBatchEmpty' }
+                $pattern = if ($zh) { '\u672a(\u627e\u5230|\u547d\u4e2d)' } else { 'No matches found' }
+                Assert-Hint $field $pattern
+                if ((Get-PaneField '_lblStatus').Text -ne 'Test error') { throw 'Layout replaced the status' }
+            }
+        }
+    }
+    Write-LayoutResult 'PASS empty results and error status after resize and language change'
     $tabs[0].PerformClick()
     # Keep the editor unavailable for the initial attempt, then move focus before the retry.
     [void]$tabs[0].Focus()
@@ -141,5 +364,5 @@ try {
     $pane.FocusSearchInput()
     $pane.Dispose()
     if ($retry.Enabled) { throw 'Disposing the pane must stop the pending focus retry' }
-    Write-Output 'PASS deferred query focus cancellation on tab change, hide and disposal'
+    Write-LayoutResult 'PASS deferred query focus cancellation on tab change, hide and disposal'
 } finally { $hostForm.Dispose() }

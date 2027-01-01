@@ -1,6 +1,8 @@
 'use strict';
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
 
 const ScTc = require('../core/src/engine/sc-tc.js');
 const Macros = require('../core/src/engine/macros.js');
@@ -47,6 +49,62 @@ const SAMPLE_SEGMENTS = [
     ]
   }
 ];
+
+describe('WPS task pane sizing', () => {
+  function ribbon(word, screenWidth = 1) {
+    const storage = new Map();
+    const widths = [];
+    const pane = {
+      ID: 'pane', Visible: false,
+      set Width(px) { widths.push(px); }
+    };
+    const wps = {
+      WpsApplication: () => word,
+      PluginStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+      CreateTaskPane: () => pane,
+      GetTaskPane: id => id === pane.ID ? pane : null
+    };
+    const window = { wps, screen: { availWidth: screenWidth }, location: { href: 'file:///plugin/index.html' } };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../wps-js/main.js'), 'utf8'), { window });
+    window.OnToggleSearchPane();
+    assert.equal(pane.Visible, true);
+    return { window, pane, widths };
+  }
+
+  it('uses the WPS window and host DPI when the hidden ribbon reports a 1-pixel screen', () => {
+    // Measurements from a 2400 px Linux WPS window, including fractional scale factors.
+    for (const [dpi, points, pixels] of [
+      [96, 1797, 540], [120, 1437, 675], [144, 1197, 718], [168, 1026, 805], [192, 897, 920]
+    ]) {
+      const { widths } = ribbon({ Width: points, PointsToPixels: n => n * dpi / 72 });
+      assert.deepEqual(widths, [pixels, pixels]);
+    }
+  });
+
+  it('limits the initial width in small and very wide document windows', () => {
+    assert.deepEqual(ribbon({ Width: 597, PointsToPixels: () => 144 }).widths, [501, 501]);
+    assert.deepEqual(ribbon({ Width: 2400, PointsToPixels: () => 192 }).widths, [1080, 1080]);
+  });
+
+  it('falls back to the screen for missing or unusable host measurements', () => {
+    for (const word of [null, {}, { Width: 900, PointsToPixels() { throw Error('not available'); } },
+      { Width: 900, PointsToPixels: () => 0 }, { Width: 900, PointsToPixels: () => Infinity },
+      { Width: Infinity, PointsToPixels: () => 144 }]) {
+      assert.deepEqual(ribbon(word, 1600).widths, [480, 480]);
+    }
+  });
+
+  it('keeps a user-resized pane when toggling it or opening another tab', () => {
+    const { window, pane, widths } = ribbon({ Width: 897, PointsToPixels: () => 192 });
+    pane.Width = 700;
+    window.OnToggleSearchPane();
+    assert.equal(pane.Visible, false);
+    window.OnOpenBatchClean();
+    window.OnOpenRegexRef();
+    assert.equal(pane.Visible, true);
+    assert.deepEqual(widths.slice(2), [700]);
+  });
+});
 
 describe('Plugin 1: Enhanced Search Engine', () => {
   it('expands regex macros while preserving escaped backslashes', () => {
