@@ -8,7 +8,7 @@ $dllPath = Join-Path $BinDir "EnhancedSearchAddIn.dll"
 if (-not (Test-Path $dllPath)) { throw "Missing managed DLL: $dllPath" }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("es_arch_smoke_" + [Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+$created = New-Item -ItemType Directory -Path $tmp
 
 try {
     $csPath = Join-Path $tmp "ArchSmoke.cs"
@@ -24,6 +24,8 @@ public static class ArchSmoke
         try
         {
             string arch = IntPtr.Size == 8 ? "x64" : "x86";
+            string root = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, arch);
+            IsolatedDiagnostics.Redirect(typeof(RustCoreBridge).Assembly, root);
             AdapterRangeSmoke.Run();
             var segs = new List<object>
             {
@@ -47,6 +49,7 @@ public static class ArchSmoke
                 { "options", opts }
             };
             var res = RustCoreBridge.Invoke("search", req) as Dictionary<string, object>;
+            IsolatedDiagnostics.Verify(root);
             if (res == null || !res.ContainsKey("matches"))
                 throw new InvalidOperationException("Invalid response from RustCoreBridge (" + arch + ")");
             var matches = res["matches"] as System.Collections.ICollection;
@@ -70,22 +73,30 @@ public static class ArchSmoke
     Copy-Item -Recurse -Force (Join-Path $BinDir "native") (Join-Path $tmp "native")
 
     $archs = @(
-        @{ Name = "x64"; Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; Platform = "x64"; Native = (Join-Path $tmp "native\x64\enhanced_search_core.dll"); Required = $true },
-        @{ Name = "x86"; Csc = "C:\Windows\Microsoft.NET\Framework\v4.0.30319\csc.exe";   Platform = "x86"; Native = (Join-Path $tmp "native\x86\enhanced_search_core.dll"); Required = [bool]$RequireX86 }
+        @{ Name = "x64"; Csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"; Platform = "x64"; Native = (Join-Path $tmp "native\x64\enhanced_search_core.dll"); Required = $true },
+        @{ Name = "x86"; Csc = "$env:SystemRoot\Microsoft.NET\Framework\v4.0.30319\csc.exe";   Platform = "x86"; Native = (Join-Path $tmp "native\x86\enhanced_search_core.dll"); Required = ($RequireX86 -or ![Environment]::Is64BitOperatingSystem) }
     )
 
     foreach ($a in $archs) {
+        if ($a.Name -eq 'x64' -and ![Environment]::Is64BitOperatingSystem) {
+            Write-Host '[SKIP] x64 cannot run on 32-bit Windows.'
+            continue
+        }
         if (-not (Test-Path $a.Native)) {
             if ($a.Required) { throw "Missing required $($a.Name) native DLL: $($a.Native)" }
             Write-Host "[SKIP] $($a.Name) native DLL not present."
             continue
         }
         $exe = Join-Path $tmp "smoke_$($a.Name).exe"
-        & $a.Csc /nologo /codepage:65001 /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'EnhancedSearchAddIn.dll')" $csPath (Join-Path $PSScriptRoot 'adapter-range-smoke.cs')
+        & $a.Csc /nologo /codepage:65001 /platform:$($a.Platform) /out:$exe "/r:$(Join-Path $tmp 'EnhancedSearchAddIn.dll')" $csPath (Join-Path $PSScriptRoot 'adapter-range-smoke.cs') (Join-Path $PSScriptRoot 'isolated-diagnostics.cs')
         if ($LASTEXITCODE -ne 0) { throw "csc failed for $($a.Name)" }
         & $exe
         if ($LASTEXITCODE -ne 0) { throw "Native $($a.Name) FFI smoke test failed ($LASTEXITCODE)" }
     }
 } finally {
-    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+    $actual = Get-Item -LiteralPath $tmp -Force
+    if ($actual.FullName -ne $created.FullName -or $actual.Name -notmatch '^es_arch_smoke_[0-9a-f]{32}$' -or
+        $actual.Parent.FullName -ne [IO.DirectoryInfo]::new([IO.Path]::GetTempPath()).FullName.TrimEnd('\') -or
+        ($actual.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected smoke test folder.' }
+    Remove-Item -LiteralPath $actual.FullName -Recurse -Force
 }

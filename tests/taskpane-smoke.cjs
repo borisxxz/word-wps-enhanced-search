@@ -5,6 +5,10 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const installSyntheticWps = require('./synthetic-wps.cjs');
 const paneUrl = pathToFileURL(path.resolve(__dirname, '../core/ui/index.html')).href;
+const packagedWps = process.argv.includes('--packaged-wps');
+const wpsUrl = packagedWps
+  ? pathToFileURL(path.resolve(__dirname, '../dist/wps-js/EnhancedSearch_1.0.0/taskpane.html')).href
+  : paneUrl;
 
 async function checkSearchViewport(page, lang, width, height) {
   const size = `${lang} ${width}x${height}`;
@@ -13,6 +17,11 @@ async function checkSearchViewport(page, lang, width, height) {
   assert.equal(await results.evaluate(el => el.scrollHeight <= el.clientHeight + 1), true,
     `${size} empty results message needs scrolling`);
   for (const [key, id] of [['f', 'txtQuery'], ['h', 'txtReplace']]) {
+    // Exercise the event delivered to the pane for Command on macOS. OS-level
+    // interception can only be checked in a real macOS WPS session.
+    await page.focus(key === 'f' ? '#txtReplace' : '#txtQuery');
+    await page.keyboard.press('Meta+' + key);
+    assert.equal(await page.evaluate(() => document.activeElement.id), id, size + ' Meta+' + key);
     // Scrolling with the mouse does not blur the focused input.
     await page.focus('#' + id);
     await page.locator('.search-controls-scroll').evaluate((el, key) => {
@@ -37,8 +46,9 @@ async function testWpsSwitch(browser, colorScheme) {
   const activate = i => page.evaluate(index => { Application.ActiveDocument = Application.Documents.Item(index); }, i);
   try {
     await page.addInitScript(installSyntheticWps);
-    await page.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
-    await page.goto(paneUrl);
+    if (!packagedWps) await page.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
+    await page.goto(wpsUrl);
+    assert.equal(await page.evaluate(() => typeof window.WpsSearchHost?.invoke), 'function');
     await page.evaluate(() => {
       const a = Application.Documents.Item(1), b = Application.Documents.Item(2);
       a.Name = b.Name = 'range.docx';
@@ -135,7 +145,7 @@ async function testWpsSwitch(browser, colorScheme) {
     await page.click('#btnSearch');
     assert.equal(await page.locator('.result-item').count(), 1, 'Search must work after the aborted batch');
     assert.deepEqual(errors, []);
-    console.log('PASS WPS JS stale hit, Esc, cancel and batch switch', colorScheme);
+    console.log('PASS WPS JS stale hit, Esc, cancel and batch switch', colorScheme, packagedWps ? 'packaged' : 'source');
   } finally { await page.close(); }
 }
 

@@ -14,16 +14,18 @@ namespace EnhancedSearchAddIn
             @"(Bearer\s+|DeepL-Auth-Key\s+|TC3-HMAC-SHA256\s+[^\r\n,]+|sk-[A-Za-z0-9_\-]{8,}|(?:api[_-]?key|x-api-key|x-goog-api-key|Ocp-Apim-Subscription-Key|sign|key)\s*[=:]\s*[^\s&""',;]+)",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+        private static string _logDirectory;
         public static string LogDir
         {
             get
             {
-                string dir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "WordEnhancedSearch",
-                    "logs");
-                try { Directory.CreateDirectory(dir); } catch { }
-                return dir;
+                if (_logDirectory == null)
+                    _logDirectory = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "WordEnhancedSearch",
+                        "logs");
+                try { Directory.CreateDirectory(_logDirectory); } catch { }
+                return _logDirectory;
             }
         }
 

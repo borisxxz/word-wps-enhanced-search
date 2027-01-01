@@ -15,28 +15,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if ($CrossScreen -and $HostApp -ne 'Word') { throw 'Use -HostApp Word for -CrossScreen.' }
-if ($HostApp -eq 'WPS') {
-    if (!$AllowTemporaryWpsEntry) { throw 'WPS needs explicit permission via -AllowTemporaryWpsEntry for one temporary AddinsWL value.' }
-    $clsid = (Get-Item -LiteralPath 'Registry::HKEY_CLASSES_ROOT\KWPS.Application\CLSID').GetValue('')
-    $command = (Get-Item -LiteralPath "Registry::HKEY_CLASSES_ROOT\CLSID\$clsid\LocalServer32").GetValue('')
-    if ($command -notmatch '^\s*"?([^"]*\\wps\.exe)"?(?:\s|$)') { throw 'Cannot identify the WPS COM server.' }
-    $hostExe = $Matches[1]
-} else {
-    if ($AllowTemporaryWpsEntry) { throw 'The WPS allowlist option is only for -HostApp WPS.' }
-    $hostExe = if ($HostApp -eq 'Layout') {
-        Join-Path $PSHOME 'powershell.exe'
-    } else {
-        (Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WINWORD.EXE').GetValue('').Trim('"')
-    }
+if ($HostApp -eq 'WPS' -and !$AllowTemporaryWpsEntry) {
+    throw 'WPS needs explicit permission via -AllowTemporaryWpsEntry for one temporary AddinsWL value.'
 }
-if (!(Test-Path -LiteralPath $hostExe -PathType Leaf)) { throw "$HostApp is not installed in this registry view." }
-$bin = [IO.BinaryReader]::new([IO.File]::OpenRead($hostExe))
-try {
-    $bin.BaseStream.Position = 0x3c
-    $bin.BaseStream.Position = $bin.ReadInt32() + 4
-    $machine = $bin.ReadUInt16()
-} finally { $bin.Dispose() }
-$arch = if ($machine -eq 0x8664) { 'x64' } elseif ($machine -eq 0x14c) { 'x86' } else { throw "Expected x86 or x64 $HostApp." }
+if ($HostApp -ne 'WPS' -and $AllowTemporaryWpsEntry) { throw 'The WPS allowlist option is only for -HostApp WPS.' }
+. (Join-Path $PSScriptRoot 'office-image.ps1')
+$image = Get-OfficeHostImage -HostApp $HostApp
+$hostExe = $image.Path
+$arch = $image.Architecture
 if (($arch -eq 'x64') -ne [Environment]::Is64BitProcess) { throw "Run $arch Windows PowerShell to match $HostApp." }
 $native = Join-Path $root "dist\win-com\native\$arch\enhanced_search_core.dll"
 if (!(Test-Path -LiteralPath $native -PathType Leaf)) { throw "Build the $arch native core before this test." }
@@ -102,7 +88,7 @@ try {
         /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll @sources
     if ($LASTEXITCODE) { throw "Could not compile the private $HostApp test copy." }
 
-    Write-Host "$HostApp $arch $((Get-Item -LiteralPath $hostExe).VersionInfo.FileVersion) test $name (theme $Theme, scale $ScalePercent, 0 means system)"
+    Write-Host "$HostApp $arch $($image.Version) test $name (theme $Theme, scale $ScalePercent, 0 means system)"
     $driver = Join-Path $dir 'PaneSmoke.exe'
     $tests = @('office-pane-smoke.cs', 'wps-pane-smoke.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
     if ($CrossScreen) {

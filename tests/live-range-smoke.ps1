@@ -3,19 +3,43 @@ param(
     [Parameter(Mandatory = $true)]
     [ValidateSet("Word", "WPS")]
     [string]$HostApp,
+    [ValidateSet('x86','x64')][string]$ExpectedHostArchitecture,
     [string]$BinDir
 )
 
 # Windows PowerShell 5.1, STA. No add-in registration, existing document or desktop keystrokes.
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'office-image.ps1')
+if ($ExpectedHostArchitecture) {
+    $image = Get-OfficeHostImage -HostApp $HostApp
+    if ($image.Architecture -ne $ExpectedHostArchitecture) {
+        throw "Expected $ExpectedHostArchitecture $HostApp, found $($image.Architecture). No host started."
+    }
+}
 if (!$BinDir) { $BinDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\win-com' }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -Path (Join-Path $BinDir 'EnhancedSearchAddIn.dll')
+if (!('IsolatedDiagnostics' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'isolated-diagnostics.cs') }
 if (!('RangeSmokeWindow' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class RangeSmokeWindow {
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder path, ref int length);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static string ImagePath(int pid) {
+        var process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == IntPtr.Zero) throw new System.ComponentModel.Win32Exception();
+        try {
+            int length = 32768;
+            var path = new System.Text.StringBuilder(length);
+            if (!QueryFullProcessImageName(process, 0, path, ref length)) throw new System.ComponentModel.Win32Exception();
+            return path.ToString();
+        } finally { CloseHandle(process); }
+    }
     [DllImport("user32.dll")]
     static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     public static int ProcessId(int hwnd) {
@@ -270,6 +294,13 @@ try {
     $owned = $owner -in $newIds
     Assert-RangeCheck $owned 'Could not verify a new host window.'
     $alerts = $app.DisplayAlerts
+    $activeImage = [RangeSmokeWindow]::ImagePath($owner)
+    $hostArch = Get-OfficeImageArchitecture -Path $activeImage
+    if ($ExpectedHostArchitecture) {
+        Assert-RangeCheck ($ExpectedHostArchitecture -eq $hostArch) 'The active server differs from the requested architecture.'
+    }
+    $hostBuild = (Get-Item -LiteralPath $activeImage).VersionInfo.FileVersion
+    [IsolatedDiagnostics]::Redirect([EnhancedSearchAddIn.WordSearchAdapter].Assembly, $dir)
     $app.DisplayAlerts = 0
     $a.Content.Text = $sample
     $format = 12 # wdFormatXMLDocument
@@ -280,7 +311,7 @@ try {
     Copy-Item -LiteralPath $pathA -Destination $pathB
     $b = $app.Documents.Open([ref]$pathB, [ref]$off, [ref]$off, [ref]$off)
     Assert-RangeCheck ($a.FullName -eq $pathA -and $b.FullName -eq $pathB -and $a.Name -eq $b.Name) 'Expected two same-name documents.'
-    Write-Host "[$HostApp $($app.Version)] Isolated process $owner, $([IntPtr]::Size * 8)-bit client"
+    Write-Host "[$HostApp $hostBuild $hostArch] Isolated process $owner, $([IntPtr]::Size * 8)-bit client"
     $adapter = [EnhancedSearchAddIn.WordSearchAdapter]::new($app)
 
     # Reopen exactly the same path. A FullName-only check would accept the previous live ranges.
@@ -300,6 +331,7 @@ try {
     Test-BodyAndHighlights
     Test-Selection
     Test-HeadersAndFooters
+    [IsolatedDiagnostics]::Verify($dir)
 } finally {
     if ($adapter) { $adapter.Dispose() }
     $discard = 0
@@ -315,6 +347,11 @@ try {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         $parent = Split-Path $file
         if (Test-Path -LiteralPath $parent) { [IO.Directory]::Delete($parent) }
+    }
+    $logs = Join-Path $dir 'logs'
+    if (Test-Path -LiteralPath $logs) {
+        [IO.File]::Delete((Join-Path $logs 'addin.log'))
+        [IO.Directory]::Delete($logs)
     }
     if (Test-Path -LiteralPath $dir) { [IO.Directory]::Delete($dir) }
 }

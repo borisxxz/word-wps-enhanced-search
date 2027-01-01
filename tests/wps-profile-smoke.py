@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Exercise the actual shell installers with disposable homes. Does not start WPS."""
+import hashlib
+import os
+import platform
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME, VERSION = "EnhancedSearch", "1.0.0"
+FOLDER = NAME + "_" + VERSION
+PACKAGE = ROOT / "dist" / "wps-js" / FOLDER
+PROFILES = {
+    "Darwin": "Library/Containers/com.kingsoft.wpsoffice.mac/Data/.kingsoft/wps/jsaddons",
+    "Linux": ".local/share/Kingsoft/wps/jsaddons",
+}
+
+
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def verify_manifest():
+    manifest = ROOT / "ACCEPTANCE.sha256"
+    if not manifest.is_file():
+        check((ROOT / "build.ps1").is_file(), "Missing ACCEPTANCE.sha256 in kit")
+        return
+    seen = set()
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        expected, name = line.split("  ", 1)
+        path = (ROOT / name).resolve()
+        check(name not in seen and ROOT in path.parents, "Invalid manifest path: " + name)
+        check(hashlib.sha256(path.read_bytes()).hexdigest() == expected, "Checksum mismatch: " + name)
+        seen.add(name)
+    check("tests/wps-profile-smoke.py" in seen, "Incomplete manifest")
+    print("PASS", len(seen), "package checksums")
+
+
+def fingerprint(folder):
+    return {p.relative_to(folder): hashlib.sha256(p.read_bytes()).digest()
+            for p in folder.rglob("*") if p.is_file()}
+
+
+def run_trial(system):
+    with tempfile.TemporaryDirectory(prefix="es-profile-") as tmp:
+        sandbox = Path(tmp).resolve()
+        home = sandbox / "合成 用户"
+        home.mkdir()
+        tools = sandbox / "bin"
+        tools.mkdir()
+        # Only the uname used by the two installers is simulated, never the WPS application.
+        simulated = system != platform.system()
+        if simulated:
+            uname = tools / "uname"
+            uname.write_text("#!/bin/sh\necho " + system + "\n", encoding="ascii")
+            uname.chmod(0o700)
+        env = {
+            "PATH": os.pathsep.join([str(tools), str(Path(sys.executable).parent), "/usr/bin", "/bin"]),
+            "HOME": str(home), "TMPDIR": str(sandbox), "PYTHONUTF8": "1",
+            "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        profile = home / PROFILES[system]
+        target = profile / FOLDER
+        xml = profile / "publish.xml"
+
+        def run(action, success=True):
+            script = ROOT / "installers" / (action + "-wps-js.sh")
+            result = subprocess.run(["/bin/bash", str(script)], cwd=str(sandbox), env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            check((result.returncode == 0) == success,
+                  action + " returned " + str(result.returncode) + "\n" + result.stdout.decode("utf-8", "replace"))
+            for key, directory in PROFILES.items():
+                if key != system:
+                    check(not (home / directory).exists(), "Wrong platform directory was touched")
+
+        def entries():
+            return ET.parse(str(xml)).getroot().findall("jsplugin")
+
+        def verify_installed():
+            ours = [p for p in entries() if p.get("name") == NAME]
+            check(len(ours) == 1 and ours[0].get("version") == VERSION and
+                  ours[0].get("type") == "wps" and ours[0].get("enable") == "enable_dev",
+                  "Wrong registration or duplicate entry")
+            check(target.is_dir() and fingerprint(target) == fingerprint(PACKAGE), "Installed files differ")
+
+        run("install")
+        verify_installed()
+        other = profile / "Other_1.0"
+        other.mkdir()
+        marker = other / "unchanged"
+        marker.write_bytes(b"keep")
+        tree = ET.parse(str(xml))
+        ET.SubElement(tree.getroot(), "jsplugin", name="Other", version="1.0", type="wps", enable="disable")
+        tree.write(str(xml), encoding="utf-8", xml_declaration=True)
+        (target / "main.js").write_bytes(b"obsolete")
+        run("install")
+        run("install")
+        verify_installed()
+        run("uninstall")
+        run("uninstall")
+        check(not target.exists(), "Plugin files remain")
+        records = entries()
+        check(len(records) == 1 and records[0].get("name") == "Other" and
+              records[0].get("enable") == "disable" and marker.read_bytes() == b"keep",
+              "Other plugin changed")
+        print("PASS", system, "(simulated path)" if simulated else "(native path)",
+              "install, repair, repeat, uninstall and unrelated plugin")
+
+
+if __name__ == "__main__":
+    check(os.name == "posix", "Use macOS, Linux or WSL with Bash and Python 3")
+    verify_manifest()
+    for entry in ("index.html", "taskpane.html", "main.js", "ribbon.xml", "wps-search-adapter.js"):
+        check((PACKAGE / entry).is_file(), "Missing WPS package file: " + entry)
+    print("Actual system:", platform.system(), "| WPS not started")
+    for profile_name in PROFILES:
+        run_trial(profile_name)
+    print("PASS disposable home directories removed")

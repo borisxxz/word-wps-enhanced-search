@@ -119,6 +119,12 @@ WordEnhancedSearch-Setup-v1.2.0.exe --uninstall --silent --purge
 
 在“搜索替换”页按 `Esc`，只恢复当前文档的临时高亮。下拉菜单或帮助框打开时，先按一次 `Esc` 关闭它。切窗后可回到原文档再清除。保存或关闭前请先清除临时高亮，关闭文档不会自动恢复原色。
 
+### 离线验收包
+
+完成双架构构建后，在仓库根目录运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\build-acceptance.ps1`，生成 `dist\EnhancedSearch-acceptance.zip`。如需保留旧包，用 `-OutputPath` 指定新的 ZIP 路径。
+
+按[验收说明](ACCEPTANCE.md)解压到新目录。默认检查校验值、两种原生架构和深色 200% 布局，无需启动 Office。真机检查要求实际宿主位数与目标相符。32 位 PowerShell 调用 64 位 Office、临时目录模拟 macOS 路径和浏览器模拟 WPS 文档各自单列。
+
 ### WPS JSAPI 高亮与标注验收（开发版）
 
 在临时文档输入 `cat cat`，搜索 `cat`，再把第一处改成 `dog`。临时高亮和批量标注应只作用于第二处，清除临时高亮应恢复第二处原有颜色。若两处都改动，临时高亮应显示 0 处。原高亮颜色混合或无法读取时会跳过临时高亮，防止清除时覆盖原格式。建议编辑文档后重新搜索。
