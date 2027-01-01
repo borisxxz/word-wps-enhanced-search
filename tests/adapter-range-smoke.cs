@@ -54,6 +54,7 @@ public static class AdapterRangeSmoke
         public int Selected = -1;
         public int Color = 3;
         public int SecondColor = 4;
+        public int[] Colors;
         public int BusyRead = -1, BusyWrite = -1, IgnoredWrite = -1;
         public int Locked = -1;
         public Controls ContentControls { get { return new Controls(Locked >= 0); } }
@@ -87,10 +88,20 @@ public static class AdapterRangeSmoke
         public void Select() { doc.Selected = Start; }
         public int HighlightColorIndex
         {
-            get { return Start == 5 ? doc.SecondColor : doc.Color; }
+            get {
+                if (doc.Colors == null) return Start == 5 ? doc.SecondColor : doc.Color;
+                int color = doc.Colors[Start];
+                for (int i = Start + 1; i < End; i++) if (doc.Colors[i] != color) return 9999999;
+                return color;
+            }
             set {
                 if (doc.BusyWrite == Start) throw new System.Runtime.InteropServices.COMException("Busy", unchecked((int)0x80010001));
                 if (doc.IgnoredWrite == Start) return;
+                if (doc.Colors != null)
+                {
+                    for (int i = Start; i < End; i++) doc.Colors[i] = value;
+                    return;
+                }
                 if (Start == 5) doc.SecondColor = value;
                 else doc.Color = value;
             }
@@ -229,6 +240,76 @@ public static class AdapterRangeSmoke
         }
         if (cases != 960) throw new Exception("Incomplete paired failure coverage.");
         Console.WriteLine("[PASS] 960 paired document failures and retries including permanent annotations.");
+    }
+
+    private static void CheckManualColors()
+    {
+        var doc = new Document { FullName = "colors.docx" };
+        var app = new Application { ActiveDocument = doc, Open = new[] { doc } };
+        using (var adapter = new WordSearchAdapter(app))
+        {
+            Func<int> clear = () => (int)((Fields)adapter.HandleRpc("doc.clearTempHighlights", null))["count"];
+            Func<string> colors = () => string.Join(",", doc.Colors);
+            foreach (int fault in new[] { 0, 1, 2, 3, 4 })
+            {
+                doc.Colors = new[] { 0, 0, 3, 3, 0, 4, 4, 0, 0 };
+                adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", ScanPair(adapter) } });
+                if (colors() != "0,0,7,7,0,7,7,0,0") throw new Exception("Manual color fixture not highlighted.");
+                doc.Colors[2] = 6;
+                doc.Colors[6] = 0;
+                if (fault != 0)
+                {
+                    if (fault == 4) doc.Locked = 3;
+                    else SetFault(doc, 3, fault);
+                    ExpectRetry(() => clear());
+                    doc.Locked = doc.BusyRead = doc.BusyWrite = doc.IgnoredWrite = -1;
+                    if (colors() != "0,0,6,7,0,4,0,0,0") throw new Exception("Partial clear overwrote manual colors.");
+                }
+                if (clear() != (fault == 0 ? 2 : 1) || clear() != 0 || colors() != "0,0,6,3,0,4,0,0,0")
+                    throw new Exception("Retry lost a manual color or an original color.");
+            }
+            doc.Colors = new[] { 0, 0, 3, 3, 3, 3, 3, 0, 0 };
+            var span = ScanPair(adapter)[0];
+            span["length"] = 5;
+            span["end"] = 7;
+            span["matchText"] = "甲方+甲方";
+            adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", new[] { span } }, { "color", "blue" } });
+            doc.Colors[3] = 6;
+            doc.Colors[5] = 0;
+            if (clear() != 1 || colors() != "0,0,3,6,3,0,3,0,0")
+                throw new Exception("Did not restore separated spans as one hit.");
+        }
+        Console.WriteLine("[PASS] Manual colors, separated spans and retries after mixed edits.");
+    }
+
+    private static void CheckSaveAs()
+    {
+        var doc = new Document { FullName = "Document1" };
+        var other = new Document { FullName = "saved.docx" };
+        var app = new Application { ActiveDocument = doc, Open = new[] { doc, other } };
+        using (var adapter = new WordSearchAdapter(app))
+        {
+            Func<int> clear = () => (int)((Fields)adapter.HandleRpc("doc.clearTempHighlights", null))["count"];
+            var hits = ScanPair(adapter);
+            adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", hits } });
+            doc.FullName = other.FullName;
+            bool stale = false;
+            try { Replace(adapter, hits[1]); }
+            catch (InvalidOperationException ex) { stale = ex.Message.Contains("Active document changed"); }
+            if (!stale) throw new Exception("Save As did not invalidate the previous scan.");
+            app.ActiveDocument = other;
+            if (clear() != 0 || doc.Color != 7 || doc.SecondColor != 7)
+                throw new Exception("An identically named document cleared the original highlights.");
+            app.ActiveDocument = doc;
+            if (clear() != 2 || doc.Color != 3 || doc.SecondColor != 4 || clear() != 0)
+                throw new Exception("Save As lost the original colors.");
+            adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", ScanPair(adapter) } });
+            doc.FullName = "renamed.docx";
+            adapter.HandleRpc("doc.highlightMatches", new Fields { { "matches", ScanPair(adapter) }, { "color", "red" } });
+            if (doc.Color != 6 || doc.SecondColor != 6 || clear() != 2 || doc.Color != 3 || doc.SecondColor != 4)
+                throw new Exception("Highlighting again after Save As lost the original colors.");
+        }
+        Console.WriteLine("[PASS] Save As preserves original colors and invalidates old hits.");
     }
 
     private static void CheckHighlightRetry()
@@ -466,6 +547,8 @@ public static class AdapterRangeSmoke
             if (b.Color != 7) throw new Exception("Retained a closed document's highlight range.");
         }
         Console.WriteLine("[PASS] Offline document switching and stale range checks.");
+        CheckManualColors();
+        CheckSaveAs();
         CheckHighlightRetry();
         CheckLockedEdits();
         CheckPairedFailures();

@@ -9,9 +9,7 @@
   }
 
   function getWpsApp() {
-    if (typeof window.wps !== 'undefined') return window.wps;
-    if (typeof window.Application !== 'undefined') return window.Application;
-    return null;
+    return window.wps || window.Application || null;
   }
 
   function preferredWidth(api) {
@@ -34,36 +32,56 @@
     } catch (e) { return 490; }
   }
 
-  function dispatchAction(actionName) {
-    var payload = JSON.stringify({ action: actionName, ts: Date.now() });
-    try { localStorage.setItem('es_pending_action', payload); } catch (e) { }
-    try {
-      var app = getWpsApp();
-      if (app && app.PluginStorage) app.PluginStorage.setItem('es_pending_action', payload);
-    } catch (e) { }
+  // Only the pane created for this ribbon should receive its commands. Multiple
+  // WPS instances can share a browser storage area, even for local file URLs.
+  var currentPane = null;
+  var lastSent = 0;
+
+  function dispatchAction(app, key, action) {
+    lastSent = Math.max(Date.now(), lastSent + 1);
+    var payload = JSON.stringify({ action: action, ts: lastSent });
+    // Write the fallback before notifying the task pane via the storage event.
+    try { app.PluginStorage.setItem(key, payload); } catch (e) { }
+    try { localStorage.setItem(key, payload); } catch (e) { }
   }
 
-  function ensureTaskPane(toggle) {
+  function showPane(action, toggle) {
     var app = getWpsApp();
-    if (!app) return null;
-    var tsId = null;
-    try { tsId = app.PluginStorage.getItem(TASKPANE_KEY); } catch (e) { }
+    if (!app) return;
+    if (!currentPane) {
+      try {
+        var saved = app.PluginStorage.getItem(TASKPANE_KEY);
+        if (saved) {
+          // Older ribbons stored just the task pane ID.
+          try { currentPane = JSON.parse(saved); } catch (e) { }
+          if (!currentPane || currentPane.id == null || !/^es_pending_action_[a-z0-9]+$/.test(currentPane.key)) {
+            currentPane = { id: saved, key: 'es_pending_action' };
+          }
+        }
+      } catch (e) { }
+    }
     var tp = null;
-    if (tsId) {
-      try { tp = app.GetTaskPane(tsId); } catch (e) { tp = null; }
+    if (currentPane) {
+      try { tp = app.GetTaskPane(currentPane.id); } catch (e) { }
     }
+    if (tp && toggle && tp.Visible) {
+      tp.Visible = false;
+      return;
+    }
+    var width;
     if (!tp) {
-      tp = app.CreateTaskPane(getBaseUrl() + 'taskpane.html', '增强搜索');
-      var w = preferredWidth(app);
-      try { tp.Width = w; } catch (e) { }
-      try { app.PluginStorage.setItem(TASKPANE_KEY, tp.ID); } catch (e) { }
-      tp.Visible = true;
-      // Set width again after Visible=true so WPS honors initial comfortable width
-      try { tp.Width = w; } catch (e) { }
-    } else {
-      tp.Visible = toggle ? !tp.Visible : true;
+      var key = 'es_pending_action_' + Date.now().toString(36) + Math.random().toString(36).slice(2);
+      tp = app.CreateTaskPane(getBaseUrl() + 'taskpane.html#' + key, '增强搜索');
+      if (!tp) return;
+      currentPane = { id: tp.ID, key: key };
+      try { app.PluginStorage.setItem(TASKPANE_KEY, JSON.stringify(currentPane)); } catch (e) { }
+      width = preferredWidth(app);
+      try { tp.Width = width; } catch (e) { }
     }
-    return tp;
+    dispatchAction(app, currentPane.key, action);
+    tp.Visible = true;
+    // Some hosts honor the initial width only after the pane is visible.
+    if (width) { try { tp.Width = width; } catch (e) { } }
   }
 
   window.OnAddinLoad = function (ribbonUI) {
@@ -72,22 +90,18 @@
   };
 
   window.OnToggleSearchPane = function () {
-    var tp = ensureTaskPane(true);
-    if (tp && tp.Visible) dispatchAction('focusSearch');
+    showPane('focusSearch', true);
   };
 
   window.OnOpenBatchClean = function () {
-    dispatchAction('openBatch');
-    ensureTaskPane(false);
+    showPane('openBatch', false);
   };
 
   window.OnClearHighlights = function () {
-    dispatchAction('clearHighlights');
-    ensureTaskPane(false);
+    showPane('clearHighlights', false);
   };
 
   window.OnOpenRegexRef = function () {
-    dispatchAction('openRegexRef');
-    ensureTaskPane(false);
+    showPane('openRegexRef', false);
   };
 })();

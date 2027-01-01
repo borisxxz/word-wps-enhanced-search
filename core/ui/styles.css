@@ -274,6 +274,9 @@ details.fold[open] summary { margin-bottom: 7px; }
 .search-actions .btn-primary { flex: 1.3; }
 .tab-btn.active { background: var(--primary-soft); }
 .field-label { font-weight: 600; font-size: 13px; }
+/* Keep the label under the pointer when WPS activates the pane and hides the hint. */
+.field-label[for="txtQuery"] { flex: 1; cursor: text; }
+#queryFocusHint { margin-inline-start: 4px; color: var(--primary); white-space: nowrap; pointer-events: none; }
 .lang-btn { min-height: 30px; min-width: 44px; }
 .topbar .lang-btn:focus-visible { outline-color: white; }
 .card { flex: none; }

@@ -84,6 +84,16 @@ function runWpsDocumentSmoke(testHighlights) {
     b.Range(2, 4).HighlightColorIndex = 3;
     check(mark([scan()[0]]) === 1, 'Could not mark B');
     activate(a);
+    a.Range(2, 4).HighlightColorIndex = 4;
+    a.Range(5, 7).HighlightColorIndex = 3;
+    check(mark(scan()) === 2, 'Expected two highlights before manual edits');
+    a.Range(2, 4).HighlightColorIndex = 6;
+    a.Range(5, 6).HighlightColorIndex = 2;
+    check(clear() === 1 && clear() === 0 && a.Range(2, 4).HighlightColorIndex === 6 &&
+      a.Range(5, 6).HighlightColorIndex === 2 && a.Range(6, 7).HighlightColorIndex === 3 &&
+      a.Content.Text === sample + '\r', 'Clear overwrote a manual highlight');
+    passed.push('whole and partial manual colors');
+
     a.Content.Text = 'AAxxAA';
     const cc = a.ContentControls.Add(0, a.Range(0, 2));
     try {

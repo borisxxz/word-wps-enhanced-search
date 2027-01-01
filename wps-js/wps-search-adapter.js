@@ -78,10 +78,10 @@
     });
   }
 
-  function readHighlight(range) {
+  function readHighlight(range, allowMixed) {
     try {
       var value = range.HighlightColorIndex;
-      if (value != null && value !== '' && isFinite(Number(value)) && Number(value) !== 9999999) return Number(value);
+      if (value != null && value !== '' && isFinite(Number(value)) && (allowMixed || Number(value) !== 9999999)) return Number(value);
     } catch (e) { }
     return null;
   }
@@ -111,31 +111,68 @@
     } catch (e) { return true; }
   }
 
+  // A user can recolor part of a hit while it is highlighted. Split only
+  // mixed ranges, and collect every writable span before touching this hit.
+  function temporaryParts(range, applied, parts) {
+    var start = range.Start, end = range.End;
+    if (start == null || end == null || end < start) return false;
+    if (end === start) return true;
+    var color = readHighlight(range, true);
+    if (color == null) return false;
+    if (color === applied) parts.push(range);
+    if (color !== 9999999) return true;
+    var mid = Math.floor((start + end) / 2);
+    if (!(mid > start && mid < end)) return false;
+    function collect(a, b) {
+      var sub = range.Duplicate;
+      sub.SetRange(a, b);
+      return sub.Start === a && sub.End === b && temporaryParts(sub, applied, parts);
+    }
+    return collect(start, mid) && collect(mid, end);
+  }
+
   function clearHighlights(app, doc, docKey) {
     discardClosedHighlights(app, docKey);
-    var owned = tempHighlights.filter(function (snap) { return sameDocKey(snap.docKey, docKey); });
+    // Save As invalidates search results, but the original live ranges still belong
+    // to this document. A different JSAPI wrapper must also confirm the new path.
+    var owned = tempHighlights.filter(function (snap) {
+      if (sameDocKey(snap.docKey, docKey)) return true;
+      if (snap.docKey.identity !== docKey.identity) return false;
+      return snap.owner === doc || sameDocKey(getDocKey(snap.owner), docKey);
+    });
     if (!owned.length) return { count: 0, remainingHighlights: tempHighlights.length };
     ensureWritableDoc(app, doc);
     var checkLocks = hasControls(doc);
+    var plans = [];
     withDocBatch(app, doc, '清除临时搜索高亮', function () {
       owned.forEach(function (snap) {
+        var parts = [];
         try {
-          if (snap.range.Start != null && !(checkLocks && isLocked(snap.range))) {
-            snap.range.HighlightColorIndex = snap.orig;
-          }
+          if (!temporaryParts(snap.range, snap.applied, parts)) return;
+          plans.push({ snap: snap, parts: parts });
+          parts.forEach(function (part) {
+            if (snap.applied !== snap.orig && !(checkLocks && isLocked(part))) part.HighlightColorIndex = snap.orig;
+          });
         } catch (e) { }
       });
     });
-    // EndCustomRecord can roll back neighboring writes. Verify before forgetting a color.
-    var confirmed = owned.filter(function (snap) { return readHighlight(snap.range) === snap.orig; });
-    confirmed.forEach(function (snap) { snap.range = null; });
+    // EndCustomRecord can roll back neighboring writes. Verify all restored
+    // portions together, counting one hit even if it was split into many spans.
+    var confirmed = plans.filter(function (plan) {
+      return plan.parts.every(function (part) { return readHighlight(part) === plan.snap.orig; });
+    });
+    var count = 0;
+    confirmed.forEach(function (plan) {
+      if (plan.parts.length) count++;
+      plan.snap.range = null;
+    });
     tempHighlights = tempHighlights.filter(function (snap) { return snap.range != null; });
     if (confirmed.length !== owned.length) {
       var error = new Error('高亮未完全恢复，请重试清除 / Some highlights remain. Retry Clear.');
       error.name = 'HighlightRestoreError';
       throw error;
     }
-    return { count: confirmed.length, remainingHighlights: tempHighlights.length };
+    return { count: count, remainingHighlights: tempHighlights.length };
   }
 
   function permanentHighlights(app, doc, matches, color) {
@@ -706,7 +743,7 @@
           // Mixed or unreadable formatting cannot be safely restored with a single color.
           var orig = readHighlight(sub);
           if (orig == null) return;
-          tempHighlights.push({ range: sub, orig: orig, docKey: scannedDocKey });
+          tempHighlights.push({ range: sub, orig: orig, applied: hlIdx, docKey: scannedDocKey, owner: doc });
           try { sub.HighlightColorIndex = hlIdx; } catch (e) { }
         });
       });

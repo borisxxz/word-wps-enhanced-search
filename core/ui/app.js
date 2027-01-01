@@ -450,6 +450,7 @@
         : (state.mode === 'fuzzy' ? 'queryPlaceholderFuzzy' : 'queryPlaceholderFormat'));
     $('txtQuery').placeholder = i18n.t(phKey);
     $('txtQuery').disabled = isFmtOnly;
+    if (isFmtOnly) $('queryFocusHint').hidden = true;
     $('chkMultiline').disabled = state.mode !== 'regex';
     $('chkIgnoreCase').disabled = isFmtOnly;
     $('looseOptsRow').style.display = (state.mode === 'fuzzy' || state.mode === 'boolean') ? 'flex' : 'none';
@@ -1041,6 +1042,12 @@
   }
 
   function focusAndAutoFillQuery() {
+    function focusQuery() {
+      focusSearchInput('txtQuery');
+      // Linux WPS can leave keyboard focus in the host when showing a hidden
+      // pane, even when the browser's active element is already the query.
+      $('queryFocusHint').hidden = bridge.hostType !== 'wps-js' || $('txtQuery').disabled || document.hasFocus();
+    }
     document.querySelector('.tab-btn[data-tab="search"]').click();
     if (state.mode !== 'formatOnly') {
       bridge.call('doc.getSelectionText', {}).then(function (r) {
@@ -1049,10 +1056,8 @@
           $('txtQuery').value = sel;
           scheduleValidate();
         }
-        focusSearchInput('txtQuery');
-      }).catch(function () {
-        focusSearchInput('txtQuery');
-      });
+        focusQuery();
+      }).catch(focusQuery);
     }
   }
 
@@ -1448,20 +1453,50 @@
     }
     bridge.on('ribbon.action', dispatchRibbonAction);
 
+    if (bridge.hostType !== 'wps-js') return;
+    var fragment = window.location.hash.slice(1);
+    var actionKey = /^es_pending_action_[a-z0-9]+$/.test(fragment) ? fragment : 'es_pending_action';
+
+    // If one store is unavailable, its unclaimed copy may appear on reload.
+    // Only retain the last dispatch time in this pane's browser session.
+    var receipt = actionKey + '_handled';
+    try {
+      var last = Number(window.sessionStorage.getItem(receipt));
+      if (isFinite(last) && last > 0) state.lastActionTs = last;
+    } catch (e) { }
+
     function consumePendingWpsAction() {
-      try {
-        var raw = localStorage.getItem('es_pending_action');
-        if (raw) localStorage.removeItem('es_pending_action');
-        if (!raw && window.wps && window.wps.PluginStorage) {
-          raw = window.wps.PluginStorage.getItem('es_pending_action');
-          if (raw) window.wps.PluginStorage.removeItem('es_pending_action');
-        }
+      // Both stores may hold the same command. Drain both before dispatch so a
+      // reload cannot replay the other copy. One inaccessible store is harmless.
+      var pending = null;
+      function take(store) {
+        var raw = store.getItem(actionKey);
         if (!raw) return;
-        var parsed = raw[0] === '{' ? JSON.parse(raw) : { action: raw };
-        dispatchRibbonAction(parsed);
+        try { store.removeItem(actionKey); }
+        catch (e) { store.setItem(actionKey, ''); }
+        var item = raw[0] === '{' ? JSON.parse(raw) : { action: raw };
+        if (!item || ['openBatch', 'openRegexRef', 'focusSearch', 'clearHighlights'].indexOf(item.action) < 0) return;
+        if (item.ts != null && (typeof item.ts !== 'number' || !isFinite(item.ts) || item.ts <= 0)) return;
+        if (!pending || (item.ts || 0) > (pending.ts || 0)) pending = item;
+      }
+      try { take(window.localStorage); } catch (e) { }
+      try {
+        var app = window.wps || window.Application;
+        if (app && app.PluginStorage) take(app.PluginStorage);
       } catch (e) { }
+      if (!pending || (pending.ts && pending.ts <= state.lastActionTs)) return;
+      if (pending.ts) {
+        try { window.sessionStorage.setItem(receipt, String(pending.ts)); } catch (e) { }
+      }
+      dispatchRibbonAction(pending);
     }
-    window.addEventListener('storage', function (e) { if (e.key === 'es_pending_action') consumePendingWpsAction(); });
+    window.addEventListener('storage', function (e) {
+      if (e.key === actionKey && e.newValue) consumePendingWpsAction();
+    });
+    window.addEventListener('focus', function () {
+      $('queryFocusHint').hidden = true;
+      consumePendingWpsAction();
+    });
     document.addEventListener('visibilitychange', function () { if (!document.hidden) consumePendingWpsAction(); });
     consumePendingWpsAction();
   }

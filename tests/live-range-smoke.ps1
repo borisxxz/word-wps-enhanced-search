@@ -387,6 +387,63 @@ function Test-HeadersAndFooters {
     Write-Host "[$HostApp] PASS first, odd and even headers/footers and return to body"
 }
 
+function Test-ManualHighlights {
+    Switch-TestDocument $a
+    $a.Content.Text = $sample
+    $a.Range(2, 4).HighlightColorIndex = 4
+    $a.Range(5, 7).HighlightColorIndex = 3
+    $hits = @(Find-TestHits)
+    $mark = Invoke-Document highlightMatches @{ matches = $hits; color = 'yellow' }
+    Assert-RangeCheck ($mark['count'] -eq 2) 'Expected two temporary colors before manual edits.'
+    $a.Range(2, 4).HighlightColorIndex = 6
+    $a.Range(5, 6).HighlightColorIndex = 2
+    $clear = Invoke-Document clearTempHighlights
+    Assert-RangeCheck ($a.Range(2, 4).HighlightColorIndex -eq 6 -and
+        $a.Range(5, 6).HighlightColorIndex -eq 2 -and $a.Range(6, 7).HighlightColorIndex -eq 3) `
+        "Clear overwrote manual colors. Expected 6/2/3, got $($a.Range(2, 4).HighlightColorIndex)/$($a.Range(5, 6).HighlightColorIndex)/$($a.Range(6, 7).HighlightColorIndex)."
+    Assert-RangeCheck ($clear['count'] -eq 1 -and (Invoke-Document clearTempHighlights)['count'] -eq 0 -and
+        $a.Content.Text -ceq "$sample`r") 'Wrong restore count or text after manual edits.'
+    Write-Host "[$HostApp] PASS manual colors preserved across whole and partial edits, final 6/2/3"
+}
+
+function Test-SaveAsHighlights {
+    Switch-TestDocument $a
+    $a.Content.Text = $sample
+    $a.Range(2, 4).HighlightColorIndex = 4
+    $a.Range(5, 7).HighlightColorIndex = 3
+    $hits = @(Find-TestHits)
+    $mark = Invoke-Document highlightMatches @{ matches = $hits; color = 'yellow' }
+    Assert-RangeCheck ($mark['count'] -eq 2 -and $a.Range(2, 4).HighlightColorIndex -eq 7 -and
+        $a.Range(5, 7).HighlightColorIndex -eq 7) 'Expected two temporary colors before Save As.'
+    $a.SaveAs([ref]$pathCopy, [ref]$format, [ref]$off, [ref]$empty, [ref]$off)
+    # Use the new path for the session guard only within this test.
+    $pathA = $pathCopy
+    Switch-TestDocument $a
+    Test-ChangedDocument { Select-TestHit $hits[0] }
+    Test-ChangedDocument { Test-Replacement $hits[1] '乙方' 0 1 }
+    Switch-TestDocument $b
+    Assert-RangeCheck ((Invoke-Document clearTempHighlights)['count'] -eq 0) 'Cleared an inactive copy.'
+    Switch-TestDocument $a
+    $clear = Invoke-Document clearTempHighlights
+    Assert-RangeCheck ($clear['count'] -eq 2 -and $a.Range(2, 4).HighlightColorIndex -eq 4 -and
+        $a.Range(5, 7).HighlightColorIndex -eq 3) "Save As lost the original colors. Restored $($clear['count']) of 2."
+    Assert-RangeCheck ((Invoke-Document clearTempHighlights)['count'] -eq 0) 'Save As restored a color twice.'
+    $fresh = @(Find-TestHits)
+    Test-Position $fresh[1] ($a.Range(5, 7))
+    Assert-RangeCheck ($a.FullName -eq $pathCopy -and !$app.Visible -and
+        [RangeSmokeWindow]::ProcessId($a.ActiveWindow.Hwnd) -eq $owner) 'Lost the Save As fixture.'
+    $a.Save()
+    $discard = 0
+    $a.Close([ref]$discard)
+    $script:a = $null
+    $script:a = $app.Documents.Open([ref]$pathCopy, [ref]$off, [ref]$off, [ref]$off)
+    Switch-TestDocument $a
+    Test-ChangedDocument { Select-TestHit $fresh[1] }
+    Assert-RangeCheck ($a.Range(2, 4).HighlightColorIndex -eq 4 -and $a.Range(5, 7).HighlightColorIndex -eq 3 -and
+        $a.Content.Text -ceq "$sample`r") 'The saved copy did not preserve both colors and the original text.'
+    Write-Host "[$HostApp] PASS Save As kept both original colors through save and reopen, stale results rejected"
+}
+
 function Test-BatchSwitch {
     Switch-TestDocument $a
     $before = $b.Content.Text
@@ -410,6 +467,7 @@ $processName = if ($HostApp -eq 'Word') { 'WINWORD' } else { 'wps' }
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('es_range_' + [guid]::NewGuid().ToString('N'))
 $pathA = [IO.Path]::Combine($dir, 'a', 'range.docx')
 $pathB = [IO.Path]::Combine($dir, 'b', 'range.docx')
+$pathCopy = [IO.Path]::Combine($dir, '另存 #1 %20.docx')
 $initial = @(Get-Process -Name $processName -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
 $owned = $false
 $a = $b = $adapter = $null
@@ -458,6 +516,8 @@ try {
     Test-LockedHighlights
     Test-Selection
     Test-HeadersAndFooters
+    Test-ManualHighlights
+    Test-SaveAsHighlights
     [IsolatedDiagnostics]::Verify($dir)
 } finally {
     if ($adapter) { $adapter.Dispose() }
@@ -470,6 +530,7 @@ try {
         else { $app.DisplayAlerts = $alerts }
     }
     [void][Runtime.InteropServices.Marshal]::ReleaseComObject($app)
+    if (Test-Path -LiteralPath $pathCopy) { Remove-Item -LiteralPath $pathCopy }
     foreach ($file in $pathA, $pathB) {
         if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
         $parent = Split-Path $file

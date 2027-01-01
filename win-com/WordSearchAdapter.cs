@@ -30,7 +30,9 @@ namespace EnhancedSearchAddIn
         {
             public dynamic Range;
             public int OriginalHighlight;
+            public int AppliedHighlight;
             public Tuple<string, object> DocumentKey;
+            public object Owner;
         }
 
         public WordSearchAdapter(object application)
@@ -921,14 +923,14 @@ namespace EnhancedSearchAddIn
             }
         }
 
-        private static int? ReadHighlight(object range)
+        private static int? ReadHighlight(object range, bool allowMixed = false)
         {
             try
             {
                 object value = ((dynamic)range).HighlightColorIndex;
                 if (value == null) return null;
                 int color = Convert.ToInt32(value);
-                if (color != 9999999) return color;
+                if (allowMixed || color != 9999999) return color;
             }
             catch { }
             return null;
@@ -1016,7 +1018,8 @@ namespace EnhancedSearchAddIn
                         int? original = ReadHighlight((object)sub);
                         if (!original.HasValue) continue;
                         var snap = new HighlightSnapshot {
-                            Range = sub, OriginalHighlight = original.Value, DocumentKey = _scannedDocKey
+                            Range = sub, OriginalHighlight = original.Value, AppliedHighlight = hlIndex,
+                            DocumentKey = _scannedDocKey, Owner = doc
                         };
                         _tempHighlights.Add(snap);
                         sub = null; // The snapshot now owns the live range.
@@ -1087,9 +1090,30 @@ namespace EnhancedSearchAddIn
 
         internal const string RestorePending = "高亮未完全恢复，请重试清除 / Some highlights remain. Retry Clear.";
 
-        private static bool HasOriginalColor(HighlightSnapshot snap)
+        // Split only mixed hits. A color manually applied after highlighting
+        // belongs to the user, even if it covers just one character.
+        private static bool CollectTemporaryParts(object source, int applied, List<object> parts,
+            List<object> copies, int start = -1, int end = -1)
         {
-            return ReadHighlight((object)snap.Range) == snap.OriginalHighlight;
+            object target = source;
+            if (start >= 0)
+            {
+                target = VerifiedRange(source, start, end, null);
+                copies.Add(target);
+            }
+            dynamic range = target;
+            object first = range.Start, last = range.End;
+            if (first == null || last == null) return false;
+            int from = Convert.ToInt32(first), to = Convert.ToInt32(last);
+            if (from < 0 || to < from || (start >= 0 && (from != start || to != end))) return false;
+            if (from == to) return true;
+            int? color = ReadHighlight(target, true);
+            if (!color.HasValue) return false;
+            if (color == applied) parts.Add(target);
+            if (color != 9999999) return true;
+            int mid = from + (to - from) / 2;
+            return mid > from && CollectTemporaryParts(source, applied, parts, copies, from, mid)
+                && CollectTemporaryParts(source, applied, parts, copies, mid, to);
         }
 
         private object ClearTempHighlights()
@@ -1098,9 +1122,20 @@ namespace EnhancedSearchAddIn
             dynamic doc = GetActiveDocument();
             Tuple<string, object> docKey = GetDocKey(doc);
             DiscardClosedHighlights(docKey);
-            var owned = _tempHighlights.FindAll(snap => snap.DocumentKey.Equals(docKey));
+            // Save As changes the path of the live document, but not its ranges.
+            // Only restoration may follow it. Search and batch keys stay path-sensitive.
+            var owned = _tempHighlights.FindAll(snap =>
+                ReferenceEquals(snap.Owner, (object)doc) || snap.DocumentKey.Equals(docKey));
             if (owned.Count == 0) return new Dictionary<string, object> { { "count", 0 } };
             EnsureWritableDocument(doc);
+            var copies = new List<object>();
+            try { return RestoreHighlights((object)doc, owned, copies); }
+            finally { foreach (var range in copies) ReleaseCom(range); }
+        }
+
+        private object RestoreHighlights(dynamic doc, List<HighlightSnapshot> owned, List<object> copies)
+        {
+            var plans = new Dictionary<HighlightSnapshot, List<object>>();
             bool checkLocks = HasControls((object)doc);
             bool prevUpdate = true;
             bool prevTrack = false;
@@ -1114,8 +1149,14 @@ namespace EnhancedSearchAddIn
                 {
                     try
                     {
-                        if (snap.Range.Start != null && !(checkLocks && IsLocked((object)snap.Range)))
-                            snap.Range.HighlightColorIndex = snap.OriginalHighlight;
+                        var parts = new List<object>();
+                        if (!CollectTemporaryParts((object)snap.Range, snap.AppliedHighlight, parts, copies)) continue;
+                        plans.Add(snap, parts);
+                        foreach (object part in parts)
+                        {
+                            if (snap.AppliedHighlight != snap.OriginalHighlight && !(checkLocks && IsLocked(part)))
+                                ((dynamic)part).HighlightColorIndex = snap.OriginalHighlight;
+                        }
                     }
                     catch { } // Confirm the final color after the undo record closes.
                 }
@@ -1128,20 +1169,24 @@ namespace EnhancedSearchAddIn
             }
             // WPS can roll back a successful write at EndCustomRecord if another
             // hit was locked. A failed batch must stop before replacing anything.
-            var confirmed = owned.FindAll(HasOriginalColor);
+            Predicate<HighlightSnapshot> restored = snap => plans.ContainsKey(snap) &&
+                plans[snap].TrueForAll(part => ReadHighlight(part) == snap.OriginalHighlight);
+            var confirmed = owned.FindAll(restored);
             if (confirmed.Count != owned.Count && _externalUndoActive)
             {
                 FinishBatchUndo();
-                confirmed = confirmed.FindAll(HasOriginalColor);
+                confirmed = confirmed.FindAll(restored);
             }
+            int count = 0;
             foreach (var snap in confirmed)
             {
+                if (plans[snap].Count > 0) count++;
                 ReleaseCom((object)snap.Range);
                 snap.Range = null;
             }
             _tempHighlights.RemoveAll(snap => (object)snap.Range == null);
             if (confirmed.Count != owned.Count) throw new InvalidOperationException(RestorePending);
-            return new Dictionary<string, object> { { "count", confirmed.Count } };
+            return new Dictionary<string, object> { { "count", count } };
         }
 
         private object BeginUndoGroup(Dictionary<string, object> p)

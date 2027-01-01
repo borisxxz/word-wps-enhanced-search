@@ -39,7 +39,10 @@
             </div>
 
             <div class="row" style="justify-content:space-between;">
-              <label class="field-label" for="txtQuery" id="queryLabel">查找表达式</label>
+              <label class="field-label" for="txtQuery" aria-live="polite">
+                <span id="queryLabel">查找表达式</span>
+                <span id="queryFocusHint" data-i18n="queryFocusHint" hidden>点击输入</span>
+              </label>
               <button class="btn-link-xs" id="btnJumpRegexRef" data-i18n="btnOpenRegexRef" type="button">正则表</button>
             </div>
             <textarea id="txtQuery" class="mono" rows="2"></textarea>

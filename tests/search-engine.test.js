@@ -504,6 +504,45 @@ describe('Plugin 1: Enhanced Search Engine', () => {
     assert.equal(first.Range(2, 4).HighlightColorIndex, 7);
   });
 
+  it('WPS keeps original colors across Save As but rejects stale hits and batch scans', t => {
+    const { first, second, app, scan, invoke, select, replace } = syntheticWps(t);
+    const clear = () => invoke('doc.clearTempHighlights');
+    const mark = (color = 'yellow') => invoke('doc.highlightMatches', { matches: scan(), color });
+    const colors = doc => [2, 5].map(i => doc.Range(i, i + 2).HighlightColorIndex);
+    for (const useId of [false, true]) {
+      first.DocID = useId ? 101 : 0;
+      second.DocID = useId ? 102 : 0;
+      first.FullName = '';
+      first.Range(5, 7).HighlightColorIndex = 4;
+      second.FullName = '/test/另存 #1 %20.docx';
+      const hits = scan();
+      assert.equal(invoke('doc.highlightMatches', { matches: hits }).count, 2);
+      invoke('doc.beginUndoGroup', {});
+      try {
+        first.FullName = second.FullName;
+        assert.throws(() => scan(), /Active document changed/);
+      } finally {
+        invoke('doc.endUndoGroup', {});
+      }
+      assert.throws(() => select(hits[0]), /Active document changed/);
+      assert.throws(() => replace(hits[1]), /Active document changed/);
+      app.ActiveDocument = second;
+      assert.deepEqual(clear(), { count: 0, remainingHighlights: 2 });
+      assert.deepEqual(colors(second), [3, 3]);
+      // Linux WPS returns a new wrapper for the same document on each access.
+      app.ActiveDocument = useId ? new Proxy(first, {}) : first;
+      assert.deepEqual(colors(first), [7, 7]);
+      assert.deepEqual(clear(), { count: 2, remainingHighlights: 0 });
+      assert.deepEqual(colors(first), [3, 4]);
+      assert.equal(mark().count, 2);
+      first.FullName = '/test/another.docx';
+      assert.deepEqual(mark('red'), { count: 2, remainingHighlights: 2 });
+      assert.deepEqual(colors(first), [6, 6]);
+      assert.deepEqual(clear(), { count: 2, remainingHighlights: 0 });
+      assert.deepEqual(colors(first), [3, 4]);
+    }
+  });
+
   it('WPS reports partial clears and retries only outstanding highlights after a host error', t => {
     const { first, second, app, scan, invoke, replace } = syntheticWps(t);
     first.Name = second.Name;
@@ -653,6 +692,54 @@ describe('Plugin 1: Enhanced Search Engine', () => {
       assert.equal(b.HighlightColorIndex, 4);
       assert.deepEqual(first.writes, []);
     }
+  });
+
+  it('WPS clears only temporary portions of a hit after manual edits and retries safely', t => {
+    const { first: doc, app, scan, invoke } = syntheticWps(t);
+    const mark = () => invoke('doc.highlightMatches', { matches: scan() });
+    const clear = () => invoke('doc.clearTempHighlights');
+    const colors = () => [2, 3, 5, 6].map(i => doc.Range(i, i + 1).HighlightColorIndex);
+    doc.Range(5, 7).HighlightColorIndex = 4;
+    assert.equal(mark().count, 2);
+    doc.Range(2, 4).HighlightColorIndex = 6;
+    doc.Range(5, 6).HighlightColorIndex = 2;
+    assert.deepEqual(clear(), { count: 1, remainingHighlights: 0 });
+    assert.deepEqual(colors(), [6, 6, 2, 4]);
+    assert.equal(clear().count, 0);
+
+    for (const fault of ['busyRead', 'ignoredWrite', 'locked', 'rollback']) {
+      doc.Range(2, 4).HighlightColorIndex = 3;
+      doc.Range(5, 7).HighlightColorIndex = 4;
+      assert.equal(mark().count, 2);
+      doc.Range(2, 3).HighlightColorIndex = 6;
+      doc.Range(6, 7).HighlightColorIndex = 0;
+      if (fault === 'rollback') app.UndoRecord = {
+        StartCustomRecord() {},
+        EndCustomRecord() { doc.Range(3, 4).HighlightColorIndex = 7; }
+      };
+      else doc[fault] = 3;
+      assert.throws(clear, { name: 'HighlightRestoreError' });
+      delete doc[fault];
+      delete app.UndoRecord;
+      assert.deepEqual(colors(), [6, 7, 4, 0]);
+      doc.Range(2, 3).HighlightColorIndex = 5;
+      assert.deepEqual(clear(), { count: 1, remainingHighlights: 0 });
+      assert.deepEqual(colors(), [5, 3, 4, 0]);
+    }
+    assert.deepEqual(doc.writes, []);
+  });
+
+  it('WPS restores separated temporary spans in a mixed hit once and keeps the new colors', t => {
+    const { first: doc, invoke, scan } = syntheticWps(t);
+    const hits = scan();
+    const match = { ...hits[0], length: 5, end: 7, matchText: '甲方+甲方' };
+    const colors = () => [2, 3, 4, 5, 6].map(i => doc.Range(i, i + 1).HighlightColorIndex);
+    assert.equal(invoke('doc.highlightMatches', { matches: [match], color: 'blue' }).count, 1);
+    doc.Range(3, 4).HighlightColorIndex = 6;
+    doc.Range(5, 6).HighlightColorIndex = 0;
+    assert.deepEqual(colors(), [2, 6, 2, 0, 2]);
+    assert.deepEqual(invoke('doc.clearTempHighlights'), { count: 1, remainingHighlights: 0 });
+    assert.deepEqual(colors(), [3, 6, 3, 0, 3]);
   });
 
   it('WPS skips rolled-back or ignored highlights and preserves later manual colors', t => {

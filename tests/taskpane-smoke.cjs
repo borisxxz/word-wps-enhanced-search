@@ -57,6 +57,138 @@ async function checkSearchViewport(page, lang, width, height) {
   await page.waitForSelector('#queryHint', { state: 'hidden' });
 }
 
+async function testWpsRibbon(browser) {
+  const context = await browser.newContext({ viewport: { width: 460, height: 720 }, offline: true });
+  const errors = [];
+  context.on('page', page => page.on('pageerror', e => errors.push(e.message)));
+  const root = packagedWps ? '../dist/wps-js/EnhancedSearch_1.0.0' : '../wps-js';
+  const entry = pathToFileURL(path.resolve(__dirname, root, 'index.html')).href;
+  const active = page => page.getAttribute('.tab-btn.active', 'data-tab');
+  async function createPair(name) {
+    const ribbon = await context.newPage(), pane = await context.newPage();
+    for (const page of [ribbon, pane]) {
+      page.setDefaultTimeout(5000);
+      await page.addInitScript(name => {
+        // Each WPS instance has its own PluginStorage. Its file pages share localStorage.
+        const prefix = 'wps-' + name + ':';
+        const storage = {
+          getItem: k => localStorage.getItem(prefix + k),
+          setItem: (k, v) => localStorage.setItem(prefix + k, v),
+          removeItem: k => localStorage.removeItem(prefix + k)
+        };
+        window.wps = {
+          WpsApplication: () => window.Application,
+          PluginStorage: storage,
+          CreateTaskPane(url) { return this.pane = { ID: name, url }; },
+          GetTaskPane(id) { return id === name ? this.pane : null; }
+        };
+        window.clears = 0;
+        document.addEventListener('click', e => {
+          if (e.target.id === 'btnClearHighlight') window.clears++;
+        }, true);
+      }, name);
+    }
+    await pane.addInitScript(installSyntheticWps);
+    if (!packagedWps) await pane.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
+    await ribbon.goto(entry);
+    const target = await ribbon.evaluate(() => { OnOpenBatchClean(); return wps.pane.url; });
+    await pane.goto(wpsUrl + new URL(target).hash);
+    assert.equal(await active(pane), 'batch');
+    return { ribbon, pane };
+  }
+  try {
+    const a = await createPair('first');
+    await a.pane.click('#tab-search');
+    await a.pane.reload();
+    assert.equal(await active(a.pane), 'search', 'Reload replayed a consumed batch command');
+    const b = await createPair('second');
+    assert.equal(await active(a.pane), 'search', 'Another pane stole the batch command');
+    await a.ribbon.evaluate(() => OnClearHighlights());
+    await a.pane.waitForFunction(() => window.clears === 1);
+    await a.pane.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    assert.equal(await a.pane.evaluate(() => window.clears), 1);
+    assert.equal(await b.pane.evaluate(() => window.clears), 0);
+    await a.pane.reload();
+    assert.equal(await a.pane.evaluate(() => window.clears), 0, 'Clear ran again after reload');
+    await b.ribbon.evaluate(() => OnOpenRegexRef());
+    await b.pane.waitForSelector('#tab-regexref.active');
+    assert.equal(await active(a.pane), 'search');
+    // The second copy can become readable again only after the page reloads.
+    await b.pane.evaluate(() => {
+      wps.PluginStorage.getItem = () => { throw Error('Host temporarily unavailable'); };
+    });
+    await b.ribbon.evaluate(() => OnOpenBatchClean());
+    await b.pane.waitForSelector('#tab-batch.active');
+    await b.pane.click('#tab-search');
+    await b.pane.reload();
+    assert.equal(await active(b.pane), 'search', 'An inaccessible duplicate replayed after recovery');
+    await a.pane.setViewportSize({ width: 240, height: 464 });
+    await a.pane.evaluate(() => { document.hasFocus = () => false; });
+    for (const label of ['点击输入', 'Click to type']) {
+      await a.ribbon.evaluate(() => { OnToggleSearchPane(); OnToggleSearchPane(); });
+      const hint = a.pane.locator('#queryFocusHint');
+      await hint.waitFor({ state: 'visible' });
+      assert.equal(await hint.textContent(), label);
+      assert.ok(await hint.evaluate(el => {
+        const box = el.getBoundingClientRect(), form = el.closest('.search-controls-scroll');
+        const view = form.getBoundingClientRect();
+        return box.top >= view.top && box.bottom <= view.bottom && form.scrollWidth <= form.clientWidth + 1 &&
+          box.right < document.getElementById('btnJumpRegexRef').getBoundingClientRect().left;
+      }), 'Focus hint must fit beside the query label');
+      // WPS activates its web view before dispatching the click. Hiding the
+      // hint on activation must not move its hit area away from the pointer.
+      const point = await hint.boundingBox();
+      await a.pane.evaluate(() => window.dispatchEvent(new Event('focus')));
+      assert.equal(await hint.isVisible(), false);
+      await a.pane.mouse.click(point.x + point.width / 2, point.y + point.height / 2);
+      assert.equal(await a.pane.evaluate(() => document.activeElement.id), 'txtQuery', 'Hint click lost focus');
+      await a.pane.click('#btnLangToggle');
+    }
+    await a.pane.evaluate(() => { delete document.hasFocus; });
+    // A malformed copy, a missing removeItem and read failures must not block
+    // the usable channel. Browsers fire storage events for deletions as well.
+    await a.pane.evaluate(() => {
+      const key = location.hash.slice(1);
+      const plugin = wps.PluginStorage;
+      const send = (action, delta) => JSON.stringify({ action, ts: Date.now() + delta });
+      const notify = value => window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }));
+      plugin.setItem(key, send('clearHighlights', 1));
+      localStorage.setItem(key, send('openRegexRef', 2));
+      notify(null);
+      if (window.clears || !plugin.getItem(key)) throw Error('A deletion consumed a pending command');
+      notify(localStorage.getItem(key));
+      if (window.clears || plugin.getItem(key) || localStorage.getItem(key) || !document.querySelector('#tab-regexref.active')) {
+        throw Error('A stale clear displaced the newer command');
+      }
+      localStorage.setItem(key, '{invalid');
+      plugin.setItem(key, send('openBatch', 3));
+      delete plugin.removeItem;
+      document.dispatchEvent(new Event('visibilitychange'));
+      if (!document.querySelector('#tab-batch.active') || plugin.getItem(key)) throw Error('PluginStorage fallback');
+      Application.PluginStorage = plugin;
+      delete window.wps;
+      const storage = Storage.prototype.getItem;
+      Storage.prototype.getItem = function (k) {
+        if (k === key) throw Error('local storage disabled');
+        return storage.call(this, k);
+      };
+      try {
+        plugin.setItem(key, send('clearHighlights', 4));
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('focus'));
+        if (window.clears !== 1 || plugin.getItem(key)) throw Error('Missing Application.PluginStorage fallback');
+      } finally { Storage.prototype.getItem = storage; }
+      plugin.getItem = () => { throw Error('PluginStorage disabled'); };
+      localStorage.setItem(key, send('focusSearch', 5));
+      notify(localStorage.getItem(key));
+    });
+    await a.pane.waitForSelector('#txtQuery:focus');
+    assert.equal(await active(a.pane), 'search');
+    assert.deepEqual(errors, []);
+    console.log('PASS WPS JS ribbon commands, reload, independent panes and storage fallback', packagedWps ? 'packaged' : 'source');
+  } finally { await context.close(); }
+}
+
 async function testWpsPreferences(browser) {
   const context = await browser.newContext({ viewport: { width: 460, height: 720 }, offline: true });
   const errors = [];
@@ -439,6 +571,7 @@ async function testWpsAnnotations(browser, colorScheme) {
 (async () => {
   const browser = await chromium.launch({channel:'msedge', headless:true});
   try {
+    await testWpsRibbon(browser);
     for (const [width,height,colorScheme,deviceScaleFactor] of [
       [334,464,'dark',1.5], [460,596,'light',2], [320,550,'light',1], [400,760,'dark',1], [630,820,'light',1]
     ]) {
