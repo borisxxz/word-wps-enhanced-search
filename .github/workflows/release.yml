@@ -28,7 +28,7 @@ jobs:
         run: |
           if ($env:RELEASE_TAG -cnotmatch '\Av\d+\.\d+\.\d+\z') { throw "Expected a version tag, e.g. v1.3.0" }
           "tag=$env:RELEASE_TAG" >> $env:GITHUB_OUTPUT
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ steps.version.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
@@ -37,7 +37,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust-core
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - name: Run Rust core tests
@@ -51,7 +51,7 @@ jobs:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: .\build-release.ps1 -Version ($env:RELEASE_TAG.Substring(1))
       - name: Stage public files for mirroring
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-assets
           path: |
@@ -62,7 +62,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: "${{ steps.version.outputs.tag }} - Enhanced Search for Word & WPS"
@@ -79,11 +79,11 @@ jobs:
     needs: build-and-release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           ref: refs/tags/${{ needs.build-and-release.outputs.tag }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-assets
           path: release-assets
@@ -114,9 +114,9 @@ jobs:
           git push "https://cnb.cool/${CNB_REPO}.git" "HEAD:refs/heads/main"
           git push "https://cnb.cool/${CNB_REPO}.git" "refs/tags/${RELEASE_TAG}"
 
-          # 2. Create or fetch CNB Release via OpenAPI and upload exact GitHub Release assets
+          # 2. Create or resume CNB draft Release via OpenAPI, upload exact GitHub Release assets with ttl=0, verify hashes, then publish
           python3 - <<'PY'
-          import json, os, urllib.parse, urllib.request, urllib.error
+          import hashlib, json, os, urllib.parse, urllib.request, urllib.error
 
           token = os.environ["CNB_TOKEN"]
           repo = os.environ["CNB_REPO"]
@@ -137,32 +137,57 @@ jobs:
                   raw = resp.read()
                   return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
 
-          # Check if tag release already exists; create if not
-          try:
-              _, rel = req("GET", f"{api}/{repo}/-/releases/tags/{urllib.parse.quote(tag)}")
-          except urllib.error.HTTPError as e:
-              if e.code != 404:
-                  raise
-              payload = json.dumps({
-                  "tag_name": tag,
-                  "target_commitish": "main",
-                  "name": title,
-                  "body": body,
-                  "make_latest": "true",
-              }).encode("utf-8")
-              _, rel = req("POST", f"{api}/{repo}/-/releases", data=payload)
+          def set_ttl_zero(url):
+              parts = urllib.parse.urlsplit(url)
+              qs = [(k, v) for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True) if k != "ttl"]
+              qs.append(("ttl", "0"))
+              return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(qs), parts.fragment))
+
+          # Check existing releases (including drafts) before creating a new draft
+          rel = None
+          _, existing_list = req("GET", f"{api}/{repo}/-/releases?page=1&page_size=20")
+          if isinstance(existing_list, list):
+              for item in existing_list:
+                  if item.get("tag_name") == tag:
+                      rel = item
+                      break
+          if rel is None:
+              try:
+                  _, rel = req("GET", f"{api}/{repo}/-/releases/tags/{urllib.parse.quote(tag)}")
+              except urllib.error.HTTPError as e:
+                  if e.code != 404:
+                      raise
+                  payload = json.dumps({
+                      "tag_name": tag,
+                      "target_commitish": "main",
+                      "name": title,
+                      "body": body,
+                      "draft": True,
+                      "prerelease": False,
+                      "make_latest": "false",
+                  }).encode("utf-8")
+                  _, rel = req("POST", f"{api}/{repo}/-/releases", data=payload)
 
           rel_id = str(rel["id"])
-          print(f"CNB Release ready: id={rel_id}")
+          print(f"CNB Release ready: id={rel_id} draft={rel.get('draft')}")
 
-          for fname in (f"WordEnhancedSearch-Setup-{tag}.exe", f"WordEnhancedSearch-WPS-JS-{tag}.zip",
-                        f"Release-{tag}.md", "SHA256SUMS.txt"):
+          asset_names = (
+              f"WordEnhancedSearch-Setup-{tag}.exe",
+              f"WordEnhancedSearch-WPS-JS-{tag}.zip",
+              f"Release-{tag}.md",
+              "SHA256SUMS.txt",
+          )
+          expected_meta = {}
+          for fname in asset_names:
               fpath = os.path.join("release-assets", fname)
-              size = os.path.getsize(fpath)
-              up_payload = json.dumps({"asset_name": fname, "size": size, "overwrite": True}).encode("utf-8")
-              _, up = req("POST", f"{api}/{repo}/-/releases/{rel_id}/asset-upload-url", data=up_payload)
               with open(fpath, "rb") as f:
                   blob = f.read()
+              size = len(blob)
+              sha = hashlib.sha256(blob).hexdigest()
+              expected_meta[fname] = (size, sha)
+
+              up_payload = json.dumps({"asset_name": fname, "size": size, "overwrite": True, "ttl": 0}).encode("utf-8")
+              _, up = req("POST", f"{api}/{repo}/-/releases/{rel_id}/asset-upload-url", data=up_payload)
               put_req = urllib.request.Request(
                   up["upload_url"],
                   data=blob,
@@ -175,11 +200,28 @@ jobs:
               verify_url = up["verify_url"]
               if verify_url.startswith("/"):
                   verify_url = api + verify_url
-              sep = "&" if "?" in verify_url else "?"
-              if "ttl=" not in verify_url:
-                  verify_url = f"{verify_url}{sep}ttl=0"
+              verify_url = set_ttl_zero(verify_url)
               req("POST", verify_url, data=b"")
-              print(f"Confirmed CNB asset: {fname}")
+              print(f"Confirmed CNB asset: {fname} (ttl=0)")
 
-          print(f"CNB mirror complete: https://cnb.cool/{repo}/-/releases/tag/{tag}")
+          # Verify all 4 assets on CNB match local sizes and SHA-256 before publishing
+          _, checked = req("GET", f"{api}/{repo}/-/releases/{rel_id}")
+          by_name = {a["name"]: a for a in checked.get("assets", [])}
+          if set(by_name.keys()) != set(asset_names):
+              raise RuntimeError(f"CNB asset set mismatch: {sorted(by_name.keys())}")
+          for fname, (size, sha) in expected_meta.items():
+              a = by_name[fname]
+              if a.get("size") != size or a.get("hash_algo") != "sha256" or a.get("hash_value") != sha:
+                  raise RuntimeError(f"CNB server metadata mismatch for {fname}")
+
+          # Publish verified draft as latest stable release
+          patch_payload = json.dumps({
+              "name": title,
+              "body": body,
+              "draft": False,
+              "prerelease": False,
+              "make_latest": "true",
+          }).encode("utf-8")
+          req("PATCH", f"{api}/{repo}/-/releases/{rel_id}", data=patch_payload)
+          print(f"CNB mirror complete: https://cnb.cool/{repo}/-/releases/tag/{tag} (id={rel_id})")
           PY
