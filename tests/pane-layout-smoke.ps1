@@ -693,6 +693,93 @@ try {
             $results = Get-PaneField '_lvResults'
             $query = Get-PaneField '_txtQuery'
             $replace = Get-PaneField '_txtReplace'
+            # Model Enter/Esc forwarded before the IME finishes. Only this private
+            # desktop uses WM_IME_CHAR. The user's active input method is unchanged.
+            $doc = $test.ActiveDocument
+            $term = [string][char]0x7532 + [char]0x65b9
+            $newTerm = [string][char]0x4e19 + [char]0x65b9
+            $prefix = [char]::ConvertFromUtf32(0x1f600)
+            $original = "$prefix$term+$term.`r"
+            $highlight = $type.GetMethod('HighlightAllMatches', $flags)
+            foreach ($preprocess in $true, $false) {
+                $doc.Text = $original
+                $doc.Selected = -1
+                $doc.Color = 4
+                $doc.SecondColor = 3
+                $query.Clear()
+                $replace.Clear()
+                if (!$query.Focus()) { throw 'Cannot focus the query for composition.' }
+                [IsolatedInput]::Composition($query,$true)
+                [IsolatedInput]::CommitText($query,$term)
+                [IsolatedInput]::EditorKey($query,'Enter',$false,$false,$preprocess)
+                [IsolatedInput]::Composition($query,$false)
+                # A busy host can dispatch several keydowns before any queued WM_CHAR.
+                [IsolatedInput]::EditorKey($query,'Enter',$true,$false,$preprocess)
+                [IsolatedInput]::EditorKey($query,'Enter',$true,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                if ($query.Text -cne $term -or $doc.Selected -ne -1) { throw 'IME Enter or its repeat started a search.' }
+                [IsolatedInput]::EditorKey($query,'Enter',$false,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                if ($query.Text -cne $term -or $doc.Selected -ne 2 -or $results.Items.Count -ne 2) {
+                    throw 'Fresh Enter after composition did not select the first hit.'
+                }
+                $doc.Selected = -1
+                [IsolatedInput]::EditorKey($query,'Control,Enter',$false,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                if ($query.Text -cne $term -or $doc.Selected -ne 2) { throw 'Ctrl+Enter must still search.' }
+                $query.Select($term.Length,0)
+                [IsolatedInput]::EditorKey($query,'Enter',$false,$true,$preprocess)
+                [IsolatedInput]::EditorKey($query,'Shift,Enter',$false,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                if ($query.Text -cne "$term`r`n" -or !$query.CanUndo) { throw 'Shift+Enter must insert an undoable line break.' }
+                $query.Undo()
+                if ($query.Text -cne $term) { throw 'Undo should remove only the line break.' }
+                if (!$replace.Focus()) { throw 'Cannot focus the replacement editor.' }
+                $highlight.Invoke($pane,@())
+                if ($doc.Color -ne 7 -or $doc.SecondColor -ne 7) { throw 'Expected two temporary highlights.' }
+                # A form can route a dialog key to a button before the editor sees KeyDown.
+                $defaultButton = Get-PaneField '_btnRepOne'
+                $hostForm.CancelButton = $defaultButton
+                [IsolatedInput]::Composition($replace,$true)
+                [IsolatedInput]::EditorKey($replace,'Escape',$false,$false,$preprocess)
+                [IsolatedInput]::Composition($replace,$false)
+                [IsolatedInput]::EditorKey($replace,'Escape',$true,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                $hostForm.CancelButton = $null
+                $defaultButton.DialogResult = 'None'
+                if ($doc.Text -cne $original -or $doc.Color -ne 7 -or $doc.SecondColor -ne 7) {
+                    throw 'Candidate Esc or its repeat edited the document or cleared highlights.'
+                }
+                [IsolatedInput]::EditorKey($replace,'Escape',$false,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                if ($replace.Text -or $doc.Color -ne 4 -or $doc.SecondColor -ne 3) { throw 'Fresh Esc did not restore the original colors.' }
+                $hostForm.AcceptButton = $defaultButton
+                [IsolatedInput]::Composition($replace,$true)
+                [IsolatedInput]::EditorKey($replace,'Enter',$false,$false,$preprocess)
+                if ($doc.Text -cne $original) { throw 'IME Enter deleted a hit while the replacement was empty.' }
+                [IsolatedInput]::CommitText($replace,$newTerm)
+                [IsolatedInput]::Composition($replace,$false)
+                [Windows.Forms.Application]::DoEvents()
+                [IsolatedInput]::EditorKey($replace,'Enter',$true,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                if ($replace.Text -cne $newTerm -or $doc.Text -cne $original -or $doc.Selected -ne 2) {
+                    throw 'IME text or the selected match changed unexpectedly.'
+                }
+                [IsolatedInput]::Composition($replace,$true)
+                [IsolatedInput]::EditorKey($replace,'Enter',$false,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                $hostForm.AcceptButton = $null
+                if ($replace.Text -cne $newTerm -or $doc.Text -cne $original) { throw 'Enter edited a hit during composition.' }
+                # Focus loss can end a composition without delivering its end notification.
+                if (!$query.Focus() -or !$replace.Focus()) { throw 'Could not switch editors.' }
+                [IsolatedInput]::EditorKey($replace,'Enter',$false,$true,$preprocess)
+                [Windows.Forms.Application]::DoEvents()
+                if ($doc.Text -cne "$prefix$newTerm+$term.`r" -or $doc.Selected -ne 5 -or $results.Items.Count -ne 1) {
+                    throw 'Fresh Enter after leaving the editor did not replace exactly one hit.'
+                }
+            }
+            Write-LayoutResult 'PASS IME message simulation, Enter and Esc, repeats, delayed text, focus loss and fresh input'
+
             $query.Text = 'abc'
             # An Office pane may deliver Enter directly, bypassing the form's default button.
             foreach ($case in @(@('_txtReplace',$true), @('_txtReplace',$false), @('_btnRepOne',$true), @('_btnRepOne',$false))) {

@@ -301,7 +301,7 @@ namespace EnhancedSearchAddIn
         private SearchScrollPanel _searchScroll;
         private TableLayoutPanel _searchStack;
         private ComboBox _cboMode, _cboTemplates, _cboSaved, _cboFuzzyDist, _cboHlColor;
-        private TextBox _txtQuery, _txtReplace;
+        private SearchEditor _txtQuery, _txtReplace;
         private Label _lblQueryHint, _lblQueryPlaceholder, _lblFuzzyDist, _lblEmptyResults;
         private FlowLayoutPanel _pnlQuickExamples;
         private Button _btnToggleMacros, _btnOpenRegexRef, _btnToggleOpts, _btnToggleFmt, _btnDelSaved, _btnResetFmt;
@@ -1411,6 +1411,39 @@ namespace EnhancedSearchAddIn
             tab.Font = index == _currentPage ? (compact ? _fontSmallBold : _fontBold) : (compact ? _fontSmall : _fontBase);
         }
 
+        private sealed class SearchEditor : TextBox
+        {
+            internal bool IsComposing { get; private set; }
+
+            internal bool IsLineBreak
+            {
+                get { return Multiline && (ModifierKeys & (Keys.Shift | Keys.Control)) == Keys.Shift; }
+            }
+
+            protected override bool IsInputKey(Keys keyData)
+            {
+                // Keep the host form's default and cancel buttons out of IME confirmation.
+                Keys key = keyData & Keys.KeyCode;
+                if (key == Keys.Enter || (IsComposing && key == Keys.Escape)) return true;
+                return base.IsInputKey(keyData);
+            }
+
+            protected override void WndProc(ref Message msg)
+            {
+                const int WM_IME_STARTCOMPOSITION = 0x10D, WM_IME_ENDCOMPOSITION = 0x10E;
+                const int WM_CHAR = 0x102, WM_KILLFOCUS = 0x08, WM_NCDESTROY = 0x82;
+                if (msg.Msg == WM_IME_STARTCOMPOSITION) IsComposing = true;
+                else if (msg.Msg == WM_IME_ENDCOMPOSITION || msg.Msg == WM_KILLFOCUS || msg.Msg == WM_NCDESTROY)
+                    IsComposing = false;
+                // Translated returns can arrive after other keys or the end of composition.
+                // Handle line breaks at KeyDown without discarding queued IME characters.
+                else if (msg.Msg == WM_CHAR &&
+                    (msg.WParam == (IntPtr)'\r' || msg.WParam == (IntPtr)'\n'))
+                    return;
+                base.WndProc(ref msg);
+            }
+        }
+
         private sealed class SearchScrollPanel : Panel
         {
             private int? _queryScrollY;
@@ -1561,7 +1594,7 @@ namespace EnhancedSearchAddIn
             // Query input with clickable placeholder overlay (multiline TextBox doesn't support EM_SETCUEBANNER)
             int queryHeight = Math.Max(S(50), _lineH * 2 + S(14));
             var qWrap = new Panel { Dock = DockStyle.Fill, Height = queryHeight, Margin = SP(0, 2, 0, 3) };
-            _txtQuery = new TextBox
+            _txtQuery = new SearchEditor
             {
                 Multiline = true,
                 Dock = DockStyle.Fill,
@@ -1598,19 +1631,7 @@ namespace EnhancedSearchAddIn
                 _valTimer.Start();
             };
             _txtQuery.GotFocus += (s, e) => _searchScroll.AtQuery = true;
-            _txtQuery.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Enter && (e.Control || !e.Shift))
-                {
-                    e.SuppressKeyPress = true;
-                    RunSearch();
-                }
-                else if (e.Alt && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down))
-                {
-                    e.SuppressKeyPress = true;
-                    CycleSearchHistory(e.KeyCode == Keys.Up ? 1 : -1);
-                }
-            };
+            _txtQuery.KeyDown += SearchEditorKeyDown;
             _txtQuery.Controls.Add(_lblQueryPlaceholder);
             qWrap.Controls.Add(_txtQuery);
             AddStackRow(c1, qWrap);
@@ -1701,12 +1722,9 @@ namespace EnhancedSearchAddIn
             var repGrid = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = SP(0, 2, 0, 5) };
             repGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             repGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            _txtReplace = new TextBox { Dock = DockStyle.Fill, Font = _fontMono, Margin = SP(0, 2, 4, 2), AccessibleName = "Replace Text" };
+            _txtReplace = new SearchEditor { Dock = DockStyle.Fill, Font = _fontMono, Margin = SP(0, 2, 4, 2), AccessibleName = "Replace Text" };
             UiDpi.SetCueBanner(_txtReplace, "留空表示删除命中文本...");
-            _txtReplace.KeyDown += (s, e) =>
-            {
-                if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; ReplaceMatches(true); }
-            };
+            _txtReplace.KeyDown += SearchEditorKeyDown;
             _btnSaveFav = MakeBtn("收藏", "default", 27);
             _btnSaveFav.Dock = DockStyle.None; _btnSaveFav.Width = S(62); _btnSaveFav.Margin = Padding.Empty;
             _btnSaveFav.Click += (s, e) => SaveCurrentPattern();
@@ -3119,27 +3137,62 @@ namespace EnhancedSearchAddIn
             return false;
         }
 
-        // Replacing a hit advances the selection. Holding Enter must not edit the next hit.
-        private bool IsRepeatedReplaceEnter(Message msg)
+        private void SearchEditorKeyDown(object sender, KeyEventArgs e)
+        {
+            var editor = (SearchEditor)sender;
+            // Do not suppress IME input. The committed characters can still be in the queue.
+            if (editor.IsComposing) return;
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.Handled = true;
+                if (editor.IsLineBreak)
+                {
+                    // Paste(string) uses the edit control's undo history without touching the clipboard.
+                    if (!editor.ReadOnly) editor.Paste(Environment.NewLine);
+                }
+                else if (editor == _txtQuery) RunSearch();
+                else ReplaceMatches(true);
+            }
+            else if (editor == _txtQuery && e.Alt && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down))
+            {
+                e.SuppressKeyPress = true;
+                CycleSearchHistory(e.KeyCode == Keys.Up ? 1 : -1);
+            }
+            else if (e.KeyData == Keys.Escape && ClearHighlightsOnEscape())
+                e.SuppressKeyPress = true;
+        }
+
+        private bool ClearHighlightsOnEscape()
+        {
+            return _currentPage == 0 && !IsAnyComboDroppedDown(this) && TryClearHighlights(true);
+        }
+
+        private bool IsRepeatedSearchKey(Message msg)
         {
             const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
-            // Bit 30 is the previous key state. No key-up tracking is needed across focus changes.
+            // The IME can consume the initial key but leave its repeats for the pane.
             if ((msg.Msg != WM_KEYDOWN && msg.Msg != WM_SYSKEYDOWN) ||
-                msg.WParam.ToInt64() != (int)Keys.Enter || (msg.LParam.ToInt64() & (1L << 30)) == 0)
+                (msg.LParam.ToInt64() & (1L << 30)) == 0)
                 return false;
+            var key = (Keys)msg.WParam.ToInt32();
             Control target = Control.FromHandle(msg.HWnd);
-            return target != null && (target == _txtReplace || target == _btnRepOne);
+            if (key == Keys.Escape) return target is SearchEditor && ModifierKeys == Keys.None;
+            if (key != Keys.Enter || target == null) return false;
+            if (target == _txtQuery) return !_txtQuery.IsLineBreak;
+            return target == _txtReplace || target == _btnRepOne;
         }
 
         // An embedded control may receive the key directly, without command preprocessing.
         protected override bool ProcessKeyPreview(ref Message msg)
         {
-            return IsRepeatedReplaceEnter(msg) || base.ProcessKeyPreview(ref msg);
+            return IsRepeatedSearchKey(msg) || base.ProcessKeyPreview(ref msg);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            if (IsRepeatedReplaceEnter(msg)) return true;
+            var editor = Control.FromHandle(msg.HWnd) as SearchEditor;
+            if (editor != null && editor.IsComposing) return false;
+            if (IsRepeatedSearchKey(msg)) return true;
             if ((keyData == Keys.Left || keyData == Keys.Right || keyData == Keys.Home || keyData == Keys.End)
                 && _navBtns != null && _navBtns[_currentPage].Focused)
             {
@@ -3175,8 +3228,7 @@ namespace EnhancedSearchAddIn
             }
             if (keyData == Keys.F3) { StepMatch(1); return true; }
             if (keyData == (Keys.Shift | Keys.F3)) { StepMatch(-1); return true; }
-            if (keyData == Keys.Escape && _currentPage == 0 && !IsAnyComboDroppedDown(this)
-                && TryClearHighlights(true)) return true;
+            if (keyData == Keys.Escape && ClearHighlightsOnEscape()) return true;
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
