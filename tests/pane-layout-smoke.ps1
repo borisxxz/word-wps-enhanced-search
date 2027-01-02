@@ -315,21 +315,59 @@ try {
     # If the user scrolled to other settings instead, preserve that choice.
     $scroll = Get-PaneField '_searchScroll'
     $results = Get-PaneField '_lvResults'
-    foreach ($manual in $false,$true) {
-        if (![PaneScrollStyle]::Resize($hostForm.Handle, 400*$scale, 480*$scale)) { throw 'Cannot expand test window' }
+    $replace = Get-PaneField '_txtReplace'
+    $query.Text = 'check'
+    $replace.Text = 'draft'
+    [void]$results.Items.Add('first')
+    [void]$results.Items.Add('second')
+    (Get-PaneField '_lblEmptyResults').Visible = $false
+    foreach ($scenario in 'search','replace','grow','hide-scrollbar','manual') {
+        $size = "400x350 after $scenario"
+        $grow = $scenario -in 'grow','hide-scrollbar'
+        $w,$h = if ($grow) { 240,300 } else { 400,480 }
+        if (![PaneScrollStyle]::Resize($hostForm.Handle, $w*$scale, $h*$scale)) { throw "Cannot prepare $size" }
         $pane.FocusSearchInput()
+        if ($scenario -eq 'replace') {
+            # Return by normal focus, without a second Ctrl+F to reveal the query.
+            $argsForKey = @([Windows.Forms.Message]::new(), [Windows.Forms.Keys]'Control,H')
+            if (!$type.GetMethod('ProcessCmdKey',$flags).Invoke($pane,$argsForKey) -or !$replace.Focused -or
+                !$query.Focus()) { throw 'Cannot return to query from Ctrl+H' }
+            Assert-InView $query 'Query after Ctrl+H'
+        }
+        $query.Select(1,2)
         if (!$results.Focus()) { throw 'Cannot focus results before resizing' }
-        if ($manual) { $scroll.AutoScrollPosition = [Drawing.Point]::new(0, $scroll.DisplayRectangle.Height) }
-        $size = '400x350'
+        $results.Items[1].Focused = $true
+        $results.Items[1].Selected = $true
+        if ($grow) {
+            # WinForms can clamp the offset before ClientSizeChanged, even with the bar still visible.
+            $before = $scroll.AutoScrollPosition.Y
+            $height = if ($scenario -eq 'grow') { 850 } else { 1600 }
+            if (![PaneScrollStyle]::Resize($hostForm.Handle, 480*$scale, $height*$scale) -or
+                $scroll.AutoScrollPosition.Y -le $before -or $scroll.VerticalScroll.Visible -ne ($scenario -eq 'grow')) {
+                throw "Expected automatic scroll adjustment at 480x$height from $before to $($scroll.AutoScrollPosition.Y)"
+            }
+        }
+        if ($scenario -eq 'manual') {
+            $scroll.AutoScrollPosition = [Drawing.Point]::new(0, $scroll.DisplayRectangle.Height)
+            $manualY = $scroll.AutoScrollPosition.Y
+        }
         if (![PaneScrollStyle]::Resize($hostForm.Handle, 400*$scale, 350*$scale)) { throw 'Cannot shrink test window' }
         [Windows.Forms.Application]::DoEvents()
-        if (!$results.Focused) { throw 'Window resize stole the result list focus' }
-        if (!$manual) { Assert-FocusedQuery }
-        elseif ($query.PointToScreen([Drawing.Point]::Empty).Y -ge $scroll.PointToScreen([Drawing.Point]::Empty).Y) {
+        if (!$results.Focused -or $results.FocusedItem.Index -ne 1 -or !$results.Items[1].Selected -or
+            $query.Text -ne 'check' -or $query.SelectedText -ne 'he' -or $replace.Text -ne 'draft') {
+            throw "Resize lost focus, selection or draft at $size"
+        }
+        if ($scenario -ne 'manual') { Assert-FocusedQuery }
+        elseif ($scroll.AutoScrollPosition.Y -ne $manualY -or
+            $query.PointToScreen([Drawing.Point]::Empty).Y -ge $scroll.PointToScreen([Drawing.Point]::Empty).Y) {
             throw 'Resize overrode a deliberate scroll away from the query'
         }
     }
-    Write-LayoutResult 'PASS query visibility, result focus and manual scroll after window shrink'
+    $results.Items.Clear()
+    (Get-PaneField '_lblEmptyResults').Visible = $true
+    $query.Clear()
+    $replace.Clear()
+    Write-LayoutResult 'PASS query visibility after Ctrl+H and window resize, selection, drafts and manual scroll'
     # Keep all groups open while resizing. Narrow mode must retain values, focus and tab order.
     foreach ($id in '_btnToggleMacros','_btnToggleOpts','_btnToggleFmt') { (Get-PaneField $id).PerformClick() }
     $underline = Get-PaneField '_cboFmtUnderline'

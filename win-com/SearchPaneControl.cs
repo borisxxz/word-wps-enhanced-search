@@ -298,8 +298,7 @@ namespace EnhancedSearchAddIn
 
         // Page 0: Search & Replace
         private SplitContainer _splitSearch;
-        private Panel _searchScroll;
-        private int? _queryScrollY;
+        private SearchScrollPanel _searchScroll;
         private TableLayoutPanel _searchStack;
         private ComboBox _cboMode, _cboTemplates, _cboSaved, _cboFuzzyDist, _cboHlColor;
         private TextBox _txtQuery, _txtReplace;
@@ -568,10 +567,10 @@ namespace EnhancedSearchAddIn
 
         private void RevealSearchField(TextBox field)
         {
-            _queryScrollY = null;
+            _searchScroll.AtQuery = false;
             if (field == _txtQuery) _searchScroll.ScrollControlIntoView(_btnToggleMacros.Parent);
             _searchScroll.ScrollControlIntoView(field);
-            if (field == _txtQuery) _queryScrollY = _searchScroll.AutoScrollPosition.Y;
+            if (field == _txtQuery) _searchScroll.AtQuery = true;
         }
 
         public void FocusSearchInput()
@@ -1412,6 +1411,26 @@ namespace EnhancedSearchAddIn
             tab.Font = index == _currentPage ? (compact ? _fontSmallBold : _fontBold) : (compact ? _fontSmall : _fontBase);
         }
 
+        private sealed class SearchScrollPanel : Panel
+        {
+            private int? _queryScrollY;
+
+            internal bool AtQuery
+            {
+                get { return _queryScrollY == AutoScrollPosition.Y; }
+                set { _queryScrollY = value ? AutoScrollPosition.Y : (int?)null; }
+            }
+
+            protected override void OnResize(EventArgs e)
+            {
+                // AutoScroll can clamp the offset before ClientSizeChanged, even if the
+                // scrollbar stays visible. Only follow a query the user hasn't scrolled away from.
+                bool keepQuery = AtQuery;
+                base.OnResize(e);
+                if (keepQuery) AtQuery = true;
+            }
+        }
+
         private Panel BuildSearchPage()
         {
             var page = new Panel { Dock = DockStyle.Fill, BackColor = ColBg, Padding = SP(10, 8, 10, 8) };
@@ -1456,7 +1475,7 @@ namespace EnhancedSearchAddIn
             };
 
             // --- TOP PANEL ---
-            _searchScroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = ColBg, Padding = SP(0, 0, 2, 0) };
+            _searchScroll = new SearchScrollPanel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = ColBg, Padding = SP(0, 0, 2, 0) };
             var stack = _searchStack = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -1578,6 +1597,7 @@ namespace EnhancedSearchAddIn
                 _valTimer.Stop();
                 _valTimer.Start();
             };
+            _txtQuery.GotFocus += (s, e) => _searchScroll.AtQuery = true;
             _txtQuery.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter && (e.Control || !e.Shift))
@@ -1610,11 +1630,11 @@ namespace EnhancedSearchAddIn
             };
             _searchScroll.ClientSizeChanged += (s, e) =>
             {
-                // After a frame resize, keep the query visible without taking focus from
-                // the list. A scroll away from the last explicit reveal takes precedence.
-                bool keepQuery = _queryScrollY == _searchScroll.AutoScrollPosition.Y &&
+                // Fit the caption and editor together before revealing the query.
+                // Leave keyboard focus on the list during results navigation.
+                bool keepQuery = _searchScroll.AtQuery &&
                     _txtQuery.CanFocus && (_txtQuery.Focused || (_lvResults != null && _lvResults.Focused));
-                fitQuery();
+                UpdateSearchLayout(fitQuery);
                 if (keepQuery) RevealSearchField(_txtQuery);
             };
             _captionUpdates.Add(fitQuery);
