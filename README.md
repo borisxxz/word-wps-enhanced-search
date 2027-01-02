@@ -102,6 +102,8 @@ bash installers/install-wps-js.sh
 
 ## 从源码构建与测试 / Build from Source
 
+继续开发请先读[项目交接](项目交接.md)。其中列出了从全新克隆开始的构建、测试、正式附件核验和后续发布注意事项。
+
 ### 前置依赖（Windows）
 
 - x64 Windows、Rust MSVC 工具链、`x86_64-pc-windows-msvc` 目标、x64 C++ 链接工具和 Windows SDK。
