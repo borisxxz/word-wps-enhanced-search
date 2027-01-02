@@ -129,10 +129,15 @@ public static class IsolatedInput
 
     public static bool Escape(Control editor, bool ctrl)
     {
+        return Escape(editor, ctrl, false);
+    }
+
+    public static bool Escape(Control editor, bool ctrl, bool repeat)
+    {
         IntPtr window = editor.Handle;
         return WithModifiers(window, ctrl, () =>
         {
-            var message = Message.Create(window, 0x100, (IntPtr)(int)Keys.Escape, IntPtr.Zero);
+            var message = Message.Create(window, 0x100, (IntPtr)(int)Keys.Escape, (IntPtr)(repeat ? 1 << 30 : 0));
             return editor.PreProcessMessage(ref message);
         });
     }

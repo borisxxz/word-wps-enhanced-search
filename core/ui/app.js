@@ -648,6 +648,7 @@
       card.tabIndex = card === current ? 0 : -1;
       card.setAttribute('aria-current', String(index === state.selectedMatchIndex));
       card.onkeydown = function (event) {
+        if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
         if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
         var next;
         if (event.key === 'ArrowDown') next = Math.min(index + 1, cards.length - 1);
@@ -1070,7 +1071,7 @@
   }
 
   function bindSearchEnter() {
-    var query = $('txtQuery'), replace = $('txtReplace'), button = $('btnReplaceOne');
+    var query = $('txtQuery'), replace = $('txtReplace');
     var imePending = false;
     var held = false;
     var releasedAt = null;
@@ -1088,13 +1089,19 @@
         imePending = false;
       }
     }, true);
-    function onKeyDown(e) {
+    // A candidate may close over a different button or result before Enter is
+    // released. Check the whole search pane before a row navigates or a button clicks.
+    $('pane-search').addEventListener('keydown', function (e) {
       if (e.defaultPrevented) return;
+      var target = e.target;
+      var editor = target === query || target === replace;
+      if (!editor && !target.matches('button, .result-item')) return;
       // Linux WPS can deliver an IME commit as unidentified key 229 + text,
       // then pass the first repeated Enter as a new press without a release.
       if (e.isComposing || e.keyCode === 229) {
         if (e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter' ||
             (e.keyCode === 229 && !e.code)) imePending = true;
+        if (!editor && e.key === 'Enter') e.preventDefault();
         return;
       }
       if (e.key !== 'Enter') return;
@@ -1102,22 +1109,18 @@
       if (e.timeStamp === releasedAt) { e.preventDefault(); return; }
       var wasHeld = held;
       held = true;
-      if (e.currentTarget === query && e.shiftKey && !e.ctrlKey) return;
+      if (target === query && e.shiftKey && !e.ctrlKey) return;
       if (e.repeat || wasHeld || imePending) {
         e.preventDefault();
         if (imePending && !e.repeat) setStatus(i18n.t('statusReleaseEnter'), '', 'statusReleaseEnter');
         return;
       }
-      // A focused button already generates a click for an ordinary Enter.
-      if (e.currentTarget === button) return;
+      // Leave an ordinary Enter to the button or result row.
+      if (!editor) return;
       e.preventDefault();
-      if (e.currentTarget === query) executeSearch();
+      if (target === query) executeSearch();
       else executeReplace(true);
-    }
-    [query, replace, button].forEach(function (control) {
-      control.addEventListener('keydown', onKeyDown);
-      control.addEventListener('blur', function () { imePending = false; });
-    });
+    }, true);
   }
 
   function bindEvents() {

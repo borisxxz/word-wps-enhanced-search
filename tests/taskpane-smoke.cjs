@@ -135,6 +135,57 @@ async function checkWpsImeRelease(page, original) {
   assert.equal(outcome.text, original.replace('甲方', 'bingfang').replace('甲方', '丙方'));
 }
 
+async function checkWpsSearchFocus(page) {
+  const keys = page.keyboard;
+  // Real browser keydowns also exercise the default click on a focused button.
+  const snapshot = () => page.evaluate(() => {
+    const doc = Application.ActiveDocument;
+    return [doc.text, doc.selected.slice(), doc.writes.slice(),
+      ...[2, 5].map(i => doc.Range(i, i + 2).HighlightColorIndex)];
+  });
+  const replace = page.locator('#txtReplace');
+  await replace.fill('');
+  const second = '.result-item:nth-child(2)';
+  const dialogs = [];
+  const dismiss = async dialog => {
+    dialogs.push(dialog.type());
+    await dialog.dismiss();
+  };
+  page.on('dialog', dismiss);
+  for (const target of ['#btnReplaceOne', '#btnReplaceAll', '#btnHighlight', '#btnSearch', '#btnNextMatch', second]) {
+    await replace.focus();
+    // WPS can consume the release after confirming a candidate. The next down
+    // can have repeat=false and reach a different control.
+    await replace.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Unidentified', keyCode: 229, bubbles: true
+    })));
+    await page.focus(target);
+    const before = await snapshot();
+    await keys.press('Enter');
+    assert.deepEqual(await snapshot(), before, 'Unreleased candidate moved to ' + target);
+    assert.deepEqual(dialogs, [], 'Unreleased candidate opened a dialog on ' + target);
+  }
+  page.off('dialog', dismiss);
+  await keys.press('Enter');
+  assert.equal((await snapshot())[1].at(-1), 5, 'Fresh Enter must open the second result');
+  await page.focus('#txtQuery');
+  await keys.down('Enter');
+  const searched = await snapshot();
+  await page.focus('#btnHighlight');
+  await keys.down('Enter');
+  await keys.up('Enter');
+  assert.deepEqual(await snapshot(), searched, 'A repeated Enter painted both hits after a focus change');
+  await keys.down('Enter');
+  const painted = await snapshot();
+  assert.deepEqual(painted.slice(-2), [7, 7]);
+  await page.focus('#btnClearHighlight');
+  await keys.down('Enter');
+  await keys.up('Enter');
+  assert.deepEqual(await snapshot(), painted, 'A repeated Enter cleared highlights after a focus change');
+  await keys.press('Enter');
+  assert.deepEqual((await snapshot()).slice(-2), [4, 3]);
+}
+
 async function testWpsEnter(browser) {
   const page = await browser.newPage({ viewport: { width: 460, height: 691 }, offline: true });
   const errors = [];
@@ -188,6 +239,7 @@ async function testWpsEnter(browser) {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
     });
     assert.deepEqual(await page.evaluate(() => Application.ActiveDocument.writes), []);
+    await checkWpsSearchFocus(page);
 
     for (const target of ['#txtReplace', '#btnReplaceOne']) {
       for (const text of ['乙方', '新甲方', '']) {

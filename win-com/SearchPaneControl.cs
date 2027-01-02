@@ -3170,16 +3170,17 @@ namespace EnhancedSearchAddIn
         private bool IsRepeatedSearchKey(Message msg)
         {
             const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
-            // The IME can consume the initial key but leave its repeats for the pane.
-            if ((msg.Msg != WM_KEYDOWN && msg.Msg != WM_SYSKEYDOWN) ||
+            // Repeats can reach a different control after the IME consumed the initial key.
+            if (_currentPage != 0 || (msg.Msg != WM_KEYDOWN && msg.Msg != WM_SYSKEYDOWN) ||
                 (msg.LParam.ToInt64() & (1L << 30)) == 0)
                 return false;
             var key = (Keys)msg.WParam.ToInt32();
+            if (key == Keys.Escape) return ModifierKeys == Keys.None && !IsAnyComboDroppedDown(this);
+            if (key != Keys.Enter) return false;
             Control target = Control.FromHandle(msg.HWnd);
-            if (key == Keys.Escape) return target is SearchEditor && ModifierKeys == Keys.None;
-            if (key != Keys.Enter || target == null) return false;
+            if (target == null) return false;
             if (target == _txtQuery) return !_txtQuery.IsLineBreak;
-            return target == _txtReplace || target == _btnRepOne;
+            return target == _txtReplace || target == _lvResults || target is Button;
         }
 
         // An embedded control may receive the key directly, without command preprocessing.

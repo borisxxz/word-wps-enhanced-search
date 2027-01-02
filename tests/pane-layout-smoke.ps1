@@ -780,6 +780,42 @@ try {
             }
             Write-LayoutResult 'PASS IME message simulation, Enter and Esc, repeats, delayed text, focus loss and fresh input'
 
+            # Key repeat follows focus even if the original press went to the IME.
+            $doc.Text = $original
+            $doc.Color = 4
+            $doc.SecondColor = 3
+            $pane.RunSearch()
+            $highlight.Invoke($pane,@())
+            if (!$replace.Focus()) { throw 'Cannot focus the IME fixture.' }
+            [IsolatedInput]::Composition($replace,$true)
+            [IsolatedInput]::EditorKey($replace,'Escape',$false,$false,$true)
+            [IsolatedInput]::Composition($replace,$false)
+            $clear = Get-PaneField '_btnClrHl'
+            if (!$clear.Focus()) { throw 'Cannot focus Clear Highlights.' }
+            [void][IsolatedInput]::Escape($clear,$false,$true)
+            if ($doc.Color -ne 7 -or $doc.SecondColor -ne 7) { throw 'An Esc repeat cleared highlights after focus moved.' }
+            [IsolatedInput]::Enter($clear,$true,$true,$true)
+            if ($doc.Color -ne 7 -or $doc.SecondColor -ne 7) { throw 'An Enter repeat cleared highlights after focus moved.' }
+            [void][IsolatedInput]::Escape($clear,$false)
+            if ($doc.Color -ne 4 -or $doc.SecondColor -ne 3) { throw 'Fresh Esc on a button did not restore both colors.' }
+            $paint = Get-PaneField '_btnHl'
+            if (!$paint.Focus()) { throw 'Cannot focus Highlight All.' }
+            [IsolatedInput]::Enter($paint,$true,$true,$true)
+            if ($doc.Color -ne 4 -or $doc.SecondColor -ne 3) { throw 'A repeated Enter painted the document.' }
+            [IsolatedInput]::Enter($paint,$false,$true,$true)
+            if ($doc.Color -ne 7 -or $doc.SecondColor -ne 7) { throw 'Fresh Enter did not highlight both hits.' }
+            $pane.ClearHighlights()
+            foreach ($target in (Get-PaneField '_btnSearch'), $results) {
+                if (!$target.Focus()) { throw 'Cannot focus search or results.' }
+                $doc.Selected = 5
+                $pre = $target -ne $results
+                [IsolatedInput]::Enter($target,$true,$true,$pre)
+                if ($doc.Selected -ne 5) { throw 'Repeated Enter moved the selection after a focus change.' }
+                [IsolatedInput]::Enter($target,$false,$true,$pre)
+                if ($doc.Selected -ne 2) { throw 'Fresh Enter did not navigate to the first hit.' }
+            }
+            Write-LayoutResult 'PASS Enter and Esc repeats after moving to search buttons and results'
+
             $query.Text = 'abc'
             # An Office pane may deliver Enter directly, bypassing the form's default button.
             foreach ($case in @(@('_txtReplace',$true), @('_txtReplace',$false), @('_btnRepOne',$true), @('_btnRepOne',$false))) {
