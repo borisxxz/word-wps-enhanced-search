@@ -335,9 +335,23 @@ try {
             Assert-InView $query 'Query after Ctrl+H'
         }
         $query.Select(1,2)
+        if ($scenario -eq 'manual') {
+            $scroll.AutoScrollPosition = [Drawing.Point]::new(0, $scroll.DisplayRectangle.Height)
+            $manualY = $scroll.AutoScrollPosition.Y
+        }
         if (!$results.Focus()) { throw 'Cannot focus results before resizing' }
         $results.Items[1].Focused = $true
         $results.Items[1].Selected = $true
+        if ($scenario -eq 'replace') {
+            [Windows.Forms.Application]::DoEvents()
+            $size = '400x480 on return from Ctrl+H before resize'
+            Assert-FocusedQuery
+            if (!$results.Focused -or $query.SelectedText -ne 'he') { throw 'Revealing query tools changed focus or selection' }
+            $size = "400x350 after $scenario"
+        }
+        if ($scenario -eq 'manual' -and $scroll.AutoScrollPosition.Y -ne $manualY) {
+            throw 'Result focus overrode a deliberate scroll away from the query'
+        }
         if ($grow) {
             # WinForms can clamp the offset before ClientSizeChanged, even with the bar still visible.
             $before = $scroll.AutoScrollPosition.Y
@@ -346,10 +360,6 @@ try {
                 $scroll.AutoScrollPosition.Y -le $before -or $scroll.VerticalScroll.Visible -ne ($scenario -eq 'grow')) {
                 throw "Expected automatic scroll adjustment at 480x$height from $before to $($scroll.AutoScrollPosition.Y)"
             }
-        }
-        if ($scenario -eq 'manual') {
-            $scroll.AutoScrollPosition = [Drawing.Point]::new(0, $scroll.DisplayRectangle.Height)
-            $manualY = $scroll.AutoScrollPosition.Y
         }
         if (![PaneScrollStyle]::Resize($hostForm.Handle, 400*$scale, 350*$scale)) { throw 'Cannot shrink test window' }
         [Windows.Forms.Application]::DoEvents()
@@ -367,6 +377,7 @@ try {
     (Get-PaneField '_lblEmptyResults').Visible = $true
     $query.Clear()
     $replace.Clear()
+    Write-LayoutResult 'PASS query tools and manual scroll on result focus before resize'
     Write-LayoutResult 'PASS query visibility after Ctrl+H and window resize, selection, drafts and manual scroll'
     # Keep all groups open while resizing. Narrow mode must retain values, focus and tab order.
     foreach ($id in '_btnToggleMacros','_btnToggleOpts','_btnToggleFmt') { (Get-PaneField $id).PerformClick() }

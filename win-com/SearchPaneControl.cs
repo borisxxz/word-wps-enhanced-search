@@ -2003,6 +2003,12 @@ namespace EnhancedSearchAddIn
             _lvResults.DrawColumnHeader += OnDrawResultsHeader;
             _lvResults.DrawItem += (s, e) => { };
             _lvResults.DrawSubItem += OnDrawResultsSubItem;
+            _lvResults.GotFocus += (s, e) =>
+            {
+                // Returning from Replace can leave the query's tools just above the viewport.
+                // Wait for list focus so the editor never moves under a click or drag.
+                if (_searchScroll.AtQuery && _txtQuery.CanFocus) RevealSearchField(_txtQuery);
+            };
             _lvResults.SelectedIndexChanged += (s, e) =>
             {
                 DiagLog.Startup("selected row=" + (_lvResults.SelectedIndices.Count == 0 ? -1 : _lvResults.SelectedIndices[0]));
