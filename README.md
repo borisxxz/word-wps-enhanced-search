@@ -14,7 +14,7 @@ A fast, free, open-source, **zero-browser (Rust native core + WinForms)** add-in
 
 ## 界面预览 / Screenshots
 
-下图包含当前 x64 安装向导和已发布版本的面板。开发分支的 Windows 原生面板和 WPS JS 面板均已改用固定搜索操作栏，滚动筛选条件时仍能搜索、高亮和清除高亮。标签支持左右方向键切换。WPS JS 命中列表支持上下方向键、Home / End 移动焦点，按 Enter 或空格定位。
+下图包含 x64 安装向导和已发布版本的面板。Windows 原生面板和 WPS JS 面板均使用固定搜索操作栏，滚动筛选条件时仍能搜索、高亮和清除高亮。标签支持左右方向键切换。WPS JS 命中列表支持上下方向键、Home / End 移动焦点，按 Enter 或空格定位。
 
 Windows 面板较矮时，语言切换会移到状态栏。批量清洗、提取标注和正则语法页可上下滚动，给编辑框与预览留出空间。窄窗中，快捷宏改为两列，搜索选项和格式字段会换行。部分按钮使用短标签，屏幕阅读器仍可读出完整操作名。结果区放不下完整提示时会保留关键操作，悬停可查看完整说明。
 
@@ -32,7 +32,7 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 
 ## 安装与使用 / Quick Install
 
-当前源码的[版本说明与升级注意事项](docs/releases/v1.3.0.md)对应 v1.3.0。可下载的版本以发布页为准。
+[v1.3.1 版本说明与升级注意事项](docs/releases/v1.3.1.md)涵盖逐处替换、输入法和窗口焦点修复。使用 v1.3.0 时，按住回车可能连续替换或删除多处内容。建议升级，升级前请逐次点击替换按钮。
 
 ### Windows 的 Word 与 WPS 文字
 
@@ -40,7 +40,7 @@ WPS JS 面板首次打开时会按宿主窗口宽度和 DPI 调整大小。拖�
 
 向导检测到 32 位应用时会禁用对应选项。一个应用是 x64、另一个是 32 位时，只能为 x64 应用启用插件。仅检测到不兼容的应用时不能安装或升级，已有安装仍可卸载。两个应用都未检测到时，可以为之后安装的 x64 版预注册。
 
-1. 在 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases) 选择版本，下载 `WordEnhancedSearch-Setup-v<版本>.exe` 和同一版本的 `SHA256SUMS.txt`。核对来源和 SHA-256 后再安装。下文的安装修复以当前源码构建为准，已发布的旧包行为可能不同。
+1. 在 [GitHub Releases](https://github.com/borisxxz/word-wps-enhanced-search/releases/latest) 或 [CNB Releases](https://cnb.cool/boris007/word-wps-enhanced-search/-/releases) 选择版本，下载 `WordEnhancedSearch-Setup-v1.3.1.exe` 和同一版本的 `SHA256SUMS.txt`。安装器未签名，请核对来源和 SHA-256 后再安装。
 2. 保存文档并退出 Word 与 WPS。安装向导按当前用户注册，建议使用默认位置或单独的空目录。勾选 WPS 时会共用 Word 加载项注册并把本插件标识加入 WPS 的两处 `AddinsWL`。只使用 Word 时可以取消 WPS。
 3. 重开选中的宿主，检查功能区的「增强搜索 / Enhanced Search」。若未出现，先核对该插件的加载状态和组织策略，见下方常见问题。
 4. 使用本版安装器在原目录升级。默认保留自动加载状态、收藏、清洗方案及是否显示卸载入口等选择。需要换目录时，先按下方说明安全卸载。
@@ -73,8 +73,8 @@ bash installers/install-wps-js.sh
 - **仅按格式查找 (`Format-Only`)**：无需输入关键字，按加粗、斜体、下划线、字体颜色、高亮色、字号区间、字体名或段落样式联合检索。
 
 ### 2. 原位保格式替换、7 色高亮与批量清洗
-- **逐处替换**会自动选中下一处，替换内容留空会删除当前命中。使用已发布的 v1.3.0 时请逐次点击“替换选中并下一处”，按住回车可能连续修改多处。
-- **中文输入法**建议用空格或数字选词，核对上屏内容，再按回车搜索或替换。以下保护仅包含在当前源码构建中。
+- **逐处替换**会自动选中下一处，替换内容留空会删除当前命中。从 v1.3.1 起，在替换框或“替换选中并下一处”按钮上按住回车只改一处，松开再按才改下一处。
+- **中文输入法**建议用空格或数字选词，核对上屏内容，再按回车搜索或替换。v1.3.1 增加了以下按键保护。
   - 在搜索面板按住回车时，即使焦点移到另一个按钮或结果行，连发的回车也不会触发该操作。松开再按一次即可执行。要修改多处，请逐次按键。
   - Windows 原生面板收到输入法组字通知时，确认候选词的回车不会执行搜索或替换，取消候选词的 Esc 也不会清除临时高亮。松开后再按一次才执行面板操作。在查找框中，Shift+Enter 换行，Ctrl+Enter 搜索。
   - 部分 WPS JS 窗格收不到输入法用掉的松键消息。出现“请松开回车，再按一次”时，请先核对框中的文字，尤其是取消候选词或移动焦点之后。也可直接点击相应按钮。
@@ -116,7 +116,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-release.ps1
 
 脚本读取 [ProductInfo.cs](win-com/ProductInfo.cs)，以静态 CRT 选项编译 x64 Rust 核心，运行原生接口测试并构建安装器、WPS JS 离线包和验收包。解压两份 ZIP 后会核对来源、哈希、架构和程序版本，并在临时用户目录和隔离注册表中测试安装、升级和卸载。此命令不发布，也不在日常配置中安装插件。
 
-默认输出为 `dist\release-v1.3.0`。目录已存在时，用 `-OutputDirectory` 指向尚不存在的新目录。传入 `-Version` 只会校验版本是否与源码一致。原生核心的 Cargo 版本和 WPS JS 注册标识独立维护。
+默认输出为 `dist\release-v1.3.1`。目录已存在时，用 `-OutputDirectory` 指向尚不存在的新目录。传入 `-Version` 只会校验版本是否与源码一致。原生核心的 Cargo 版本和 WPS JS 注册标识独立维护。
 
 `build-release.ps1`、`tests/build-acceptance.ps1` 和 `tests/release-smoke.ps1` 的相对路径参数均以仓库根目录为准。需要在其他位置读写时也可直接传入绝对路径。
 
@@ -130,7 +130,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-release.ps1
 保留同次构建的源码和 `dist` 时，可用下列命令复核现有产物。验收包可按 [ACCEPTANCE.md](ACCEPTANCE.md) 在另一台机器独立复跑。
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\release-smoke.ps1 -Directory .\dist\release-v1.3.0
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\release-smoke.ps1 -Directory .\dist\release-v1.3.1
 ```
 
 ### 编译插件与单文件 GUI 安装包

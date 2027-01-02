@@ -129,7 +129,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\wps-profile-smok
 
 ### 逐处替换与中文输入法
 
-这组检查适用于包含回车连发修复的源码构建。已发布的 v1.3.0 不含这项修复。只在可丢弃的合成文档里操作。
+这组检查适用于 v1.3.1 及后续版本。v1.3.0 按住回车可能连续替换或删除多处。只在可丢弃的合成文档里操作。
 
 - `Layout` 在独立桌面用内存文档检查查找框、替换框、按钮和结果列表，分别模拟 WinForms 预处理和宿主直接派发按键。每轮应有 `PASS IME message simulation` 和 `PASS Enter and Esc repeats`。它模拟组字、中文上屏、回车与 Esc 连发、焦点切换和外层窗口的默认按钮，不切换系统输入法，也不验证真实候选窗。
 - `live-range-smoke.ps1` 让原生替换框操作隐藏的 Word 或 WPS 文档，使用验收包里的 DLL。检查表情符号之后的两处命中、逐次撤销和另一份同名文档。每个宿主应有 3 行 `PASS direct Enter`。此项不加载停靠面板。

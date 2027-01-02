@@ -8,5 +8,5 @@ using System.Reflection;
 // Shared by the COM server and the setup EXE. The WPS JS registration ID is independent.
 internal static class ProductInfo
 {
-    public const string Version = "1.3.0";
+    public const string Version = "1.3.1";
 }
