@@ -79,7 +79,13 @@ public static class AdapterRangeSmoke
             }
             set { startIndex = value; }
         }
-        public int End;
+        // A cached whole paragraph follows edits. Explicit subranges retain their own bounds.
+        private int? fixedEnd;
+        public int End
+        {
+            get { return fixedEnd ?? doc.Text.Length; }
+            set { fixedEnd = startIndex == 0 && value == doc.Text.Length ? (int?)null : value; }
+        }
         public Controls ParentContentControl { get { return Start == doc.Locked ? new Controls(true) : null; } }
         public Controls ContentControls { get { return new Controls(Start < doc.Locked && End > doc.Locked); } }
         public TextRange(Document doc, int start, int end) { this.doc = doc; Find = new Search(this); SetRange(start, end); }

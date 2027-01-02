@@ -53,6 +53,24 @@ public static class IsolatedInput
         });
     }
 
+    // Dispatch only to this thread's test control. The high bits distinguish
+    // a fresh Enter press, an auto-repeat and the eventual key release.
+    public static void Enter(Control target, bool repeat, bool release, bool preprocess)
+    {
+        IntPtr window = target.Handle;
+        WithModifiers(window, false, () =>
+        {
+            int data = (28 << 16) | 1;
+            if (repeat) data |= 1 << 30;
+            var message = Message.Create(window, 0x100, (IntPtr)(int)Keys.Enter, (IntPtr)data);
+            if (!preprocess || !target.PreProcessMessage(ref message))
+                SendMessage(window, message.Msg, message.WParam, message.LParam);
+            if (release)
+                SendMessage(window, 0x101, (IntPtr)(int)Keys.Enter, (IntPtr)(data | (3 << 30)));
+            return true;
+        });
+    }
+
     public static bool Escape(Control editor, bool ctrl)
     {
         IntPtr window = editor.Handle;

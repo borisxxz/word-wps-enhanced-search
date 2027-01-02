@@ -107,6 +107,55 @@ function Switch-TestDocument($doc) {
     Assert-RangeCheck ($app.ActiveDocument.FullName -eq $doc.FullName -and $app.Documents.Count -eq 2) 'Unexpected active document.'
 }
 
+function Test-PaneReplacement {
+    # The packaged WinForms editor runs on this thread. The document and undo stack belong
+    # to the hidden, disposable host. Never load the user's pane preferences or post global keys.
+    Switch-TestDocument $a
+    $pane = [EnhancedSearchAddIn.SearchPaneControl]::new()
+    $flags = [Reflection.BindingFlags]'Instance,NonPublic'
+    $binding = $pane.GetType().GetField('_adapter', $flags)
+    try {
+        $binding.SetValue($pane, $adapter)
+        $query = $pane.GetType().GetField('_txtQuery', $flags).GetValue($pane)
+        $field = $pane.GetType().GetField('_txtReplace', $flags).GetValue($pane)
+        $rows = $pane.GetType().GetField('_lvResults', $flags).GetValue($pane)
+        $null = $rows.Handle
+        $query.Text = '甲方'
+        $steps = 1
+        foreach ($value in '丙方', '新甲方', '') {
+            Assert-RangeCheck (!$app.Visible -and $app.Documents.Count -eq 2 -and
+                $app.ActiveDocument.FullName -eq $pathA -and $a.Content.Text -ceq "$sample`r" -and
+                !$a.TrackRevisions -and $null -eq $pane.GetType().GetField('_loadedPrefs', $flags).GetValue($pane)) 'Invalid Enter fixture.'
+            $field.Text = $value
+            $pane.RunSearch()
+            Assert-RangeCheck ($rows.Items.Count -eq 2 -and $app.Selection.Start -eq 2 -and
+                $app.Selection.End -eq 4) 'Expected the first hit after the emoji.'
+            [IsolatedInput]::Enter($field, $false, $false, $false)
+            $first = "😀$value+甲方。`r"
+            $right = 3 + $value.Length
+            Assert-RangeCheck ($a.Content.Text -ceq $first -and $rows.Items.Count -eq 1) 'Wrong first replacement.'
+            for ($i = 0; $i -lt 6; ++$i) {
+                [IsolatedInput]::Enter($field, $true, ($i -eq 5), $false)
+            }
+            Assert-RangeCheck ($a.Content.Text -ceq $first -and $rows.Items.Count -eq 1 -and
+                $app.Selection.Start -eq $right -and $app.Selection.End -eq ($right + 2) -and
+                $app.Selection.Text -ceq '甲方') 'Enter repeat changed the next hit or lost its selection.'
+            [IsolatedInput]::Enter($field, $false, $true, $false)
+            Assert-RangeCheck ($a.Content.Text -ceq "😀$value+$value。`r" -and !$rows.Items.Count -and
+                !$app.Visible -and $app.ActiveDocument.FullName -eq $pathA) 'Wrong result after a fresh Enter.'
+            [void]$a.Undo([ref]$steps)
+            Assert-RangeCheck ($a.Content.Text -ceq $first) 'One undo should restore only the second hit.'
+            [void]$a.Undo([ref]$steps)
+            Assert-RangeCheck ($a.Content.Text -ceq "$sample`r" -and $b.Content.Text -ceq "$sample`r" -and
+                $b.Saved) 'Two undos should restore A without touching B.'
+            Write-Host "[$HostApp] PASS direct Enter, length $($value.Length), six repeats, next hit $right, fresh Enter and two undos"
+        }
+    } finally {
+        $binding.SetValue($pane, $null)
+        $pane.Dispose()
+    }
+}
+
 function Test-BodyAndHighlights {
     Switch-TestDocument $a
     $hits = @(Find-TestHits)
@@ -511,6 +560,7 @@ try {
     Test-ChangedDocument { Test-Replacement $old[1] '乙方' 0 1 }
     Write-Host "[$HostApp] PASS rejected stale hits after reopening the identical path"
 
+    Test-PaneReplacement
     Test-BatchSwitch
     Test-BodyAndHighlights
     Test-LockedHighlights

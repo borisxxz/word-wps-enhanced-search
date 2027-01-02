@@ -123,6 +123,7 @@ try {
         # Keep focus checks off the interactive desktop, with no COM registration.
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'pane-layout-smoke.ps1') -Destination $dir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'isolated-input.cs') -Destination $dir
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'adapter-range-smoke.cs') -Destination $dir
         & $driver Layout $hostExe $ScalePercent
         if ($LASTEXITCODE) { throw 'Standalone layout check failed.' }
         return

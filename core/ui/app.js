@@ -1188,10 +1188,11 @@
     });
 
     $('txtReplace').addEventListener('keydown', function (e) {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        executeReplace(true);
+        // The next hit is selected immediately. Require a new press to edit it.
+        if (!e.repeat) executeReplace(true);
       }
     });
 
@@ -1207,6 +1208,10 @@
 
     $('btnClearHighlight').onclick = function () { clearTempHighlights(false); };
 
+    $('btnReplaceOne').addEventListener('keydown', function (e) {
+      // A focused button also generates a click on each repeated Enter.
+      if (e.key === 'Enter' && e.repeat) e.preventDefault();
+    });
     $('btnReplaceOne').onclick = function () { executeReplace(true); };
     $('btnReplaceAll').onclick = function () { executeReplace(false); };
 

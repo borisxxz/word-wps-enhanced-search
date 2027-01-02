@@ -483,6 +483,74 @@ internal static partial class OfficePaneSmoke
 
         public void ClearFromQuery() { Clear(query); }
 
+        // A real press can arrive through the host's accelerator handling before WinForms sees it.
+        // Only post to this disposable document's focused child. Never refocus between presses.
+        void HoldEnter(AutomationElement target, IntPtr rows, string first, int right)
+        {
+            var h = Handle(target);
+            var editor = Query;
+            string term = sample.Substring(0, 2);
+            int ignored;
+            int thread = GetWindowThreadProcessId(h, out ignored);
+            Require(thread != 0 && thread == GetWindowThreadProcessId(editor, out ignored),
+                "The query and replacement controls must share a message queue.");
+            const int down = (28 << 16) | 1;
+            Require(Focus() == h && PostMessage(h, 0x100, (IntPtr)13, (IntPtr)down), "Cannot press Enter.");
+            WaitFor(() => SendMessage(rows, 0x1004, IntPtr.Zero, IntPtr.Zero).ToInt32() == 1 && Selected(right),
+                "The first Enter did not remove exactly one row for " + target.Current.Name);
+            Require((string)doc.Content.Text == first, "First Enter changed the wrong text.");
+
+            // A synchronous SendMessage can overtake queued repeats. Post a harmless EM_SETSEL
+            // behind them, then wait for the query selection to change before reading the document.
+            SendMessage(editor, 0xb1, IntPtr.Zero, IntPtr.Zero);
+            Require(!QuerySelected(term), "Cannot reset query selection for the queue marker.");
+            for (int i = 0; i < 6; ++i)
+                Require(Focus() == h && Handle(target) == h &&
+                    PostMessage(h, 0x100, (IntPtr)13, (IntPtr)(down | (1 << 30))), "Lost focus before Enter repeat.");
+            Require(Focus() == h && PostMessage(h, 0x101, (IntPtr)13, (IntPtr)(down | (3 << 30))) &&
+                Query == editor && PostMessage(editor, 0xb1, IntPtr.Zero, (IntPtr)term.Length), "Cannot release Enter or post queue marker.");
+            WaitFor(() => QuerySelected(term), "The pane did not process the queue marker.");
+            int remaining = SendMessage(rows, 0x1004, IntPtr.Zero, IntPtr.Zero).ToInt32();
+            Require((string)doc.Content.Text == first && remaining == 1,
+                "Held Enter changed the next match. Remaining rows: " + remaining);
+            Require(Selected(right) && Focus() == h, "Held Enter lost the next selection or the pane focus.");
+        }
+
+        public void TestWordReplacement()
+        {
+            CheckText();
+            var field = FindControl(".EDIT.", "Replace Text");
+            var button = FindControl(".BUTTON.", "替换选中并下一处");
+            foreach (var target in new[] { field, button })
+            foreach (string text in new[] { "丙方", "新甲方", "" })
+            {
+                Require((string)doc.Path == "" && !(bool)doc.TrackRevisions && Owned(window, pid) &&
+                    (int)doc.Application.ActiveWindow.Hwnd == window.ToInt32(), "Lost the active replacement fixture.");
+                CheckText();
+                ((ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern)).SetValue(text);
+                Key(query, 13, 28);
+                var rows = Handle(list);
+                WaitFor(() => SendMessage(rows, 0x1004, IntPtr.Zero, IntPtr.Zero).ToInt32() == 2 && Selected(0),
+                    "Expected two replacement candidates and the first selection.");
+                string first = text + sample.Substring(2) + "\r";
+                int right = last + text.Length - 2;
+                MoveFocus(target);
+                HoldEnter(target, rows, first, right);
+                Key(target, 13, 28, false);
+                WaitFor(() => SendMessage(rows, 0x1004, IntPtr.Zero, IntPtr.Zero).ToInt32() == 0,
+                    "The fresh Enter did not consume the last result.");
+                Require((string)doc.Content.Text == first.Substring(0, right) + text + "\r", "Wrong second replacement.");
+                doc.Undo(1);
+                Require((string)doc.Content.Text == first, "First undo should restore the second hit only.");
+                doc.Undo(1);
+                CheckText();
+                Require(Color == original && (int)doc.Range(last, last + 2).HighlightColorIndex == 5,
+                    "Two undos did not restore both original colors.");
+                Console.WriteLine("PASS docked Word {0}, replacement length {1}, six repeats, next hit {2}, fresh Enter and two undos",
+                    target.Current.Name, text.Length, right);
+            }
+        }
+
         public void TestKeys()
         {
             Highlight("before Esc in query");
@@ -540,6 +608,7 @@ internal static partial class OfficePaneSmoke
             a.CheckText();
             b.CheckText();
             Console.WriteLine("PASS independent highlights and unchanged text across two documents");
+            if (!wps) a.TestWordReplacement();
             if (wps)
             {
                 second.Activate();

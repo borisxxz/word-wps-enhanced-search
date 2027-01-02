@@ -584,4 +584,54 @@ try {
         throw 'Loading the pane overrode a ribbon request for the batch page'
     }
     Write-LayoutResult 'PASS search by default and batch when requested before load'
+    if ($TestDesktop) {
+        # The isolated driver redirects logs and storage, and supplies an in-memory document.
+        Add-Type -LiteralPath (Join-Path $PSScriptRoot 'adapter-range-smoke.cs') -ReferencedAssemblies (Join-Path $BinDir 'EnhancedSearchAddIn.dll')
+        $test = [AdapterRangeSmoke+Application]::new()
+        $test.ActiveDocument = [AdapterRangeSmoke+Document]::new()
+        $test.ActiveDocument.FullName = 'key-test.docx'
+        $test.Open = @($test.ActiveDocument)
+        $adapter = [EnhancedSearchAddIn.WordSearchAdapter]::new($test)
+        $adapterField = $type.GetField('_adapter',$flags)
+        $adapterField.SetValue($pane,$adapter)
+        try {
+            $pane.SwitchToTab(0)
+            $results = Get-PaneField '_lvResults'
+            $query = Get-PaneField '_txtQuery'
+            $replace = Get-PaneField '_txtReplace'
+            $query.Text = 'abc'
+            # An Office pane may deliver Enter directly, bypassing the form's default button.
+            foreach ($case in @(@('_txtReplace',$true), @('_txtReplace',$false), @('_btnRepOne',$true), @('_btnRepOne',$false))) {
+                $id,$preprocess = $case
+                $target = Get-PaneField $id
+                foreach ($text in 'XYZ','abcd','') {
+                    $test.ActiveDocument.Text = "abc+abc.`r"
+                    $replace.Text = $text
+                    $pane.RunSearch()
+                    if ($results.Items.Count -ne 2 -or !$target.Focus()) {
+                        throw "Invalid Enter fixture at $id (preprocess=$preprocess). Results=$($results.Items.Count) status=$((Get-PaneField '_lblStatus').Text)"
+                    }
+                    [IsolatedInput]::Enter($target, $false, $false, $preprocess)
+                    if ($test.ActiveDocument.Text -cne "$text+abc.`r" -or $results.Items.Count -ne 1) {
+                        throw "First Enter failed at $id (preprocess=$preprocess). Text=$($test.ActiveDocument.Text) status=$((Get-PaneField '_lblStatus').Text)"
+                    }
+                    for ($i = 0; $i -lt 6; ++$i) {
+                        [IsolatedInput]::Enter($target, $true, ($i -eq 5), $preprocess)
+                    }
+                    if ($test.ActiveDocument.Text -cne "$text+abc.`r" -or $results.Items.Count -ne 1 -or
+                        $test.ActiveDocument.Selected -ne ($text.Length + 1) -or !$target.Focused) {
+                        throw "Held Enter changed another match at $id (preprocess=$preprocess). Text=$($test.ActiveDocument.Text)"
+                    }
+                    [IsolatedInput]::Enter($target, $false, $true, $preprocess)
+                    if ($test.ActiveDocument.Text -cne "$text+$text.`r" -or $results.Items.Count) {
+                        throw "Fresh Enter did not replace the next match at $id (preprocess=$preprocess)"
+                    }
+                }
+            }
+        } finally {
+            $adapterField.SetValue($pane,$null)
+            $adapter.Dispose()
+        }
+        Write-LayoutResult 'PASS one replace or delete per Enter press in the replace field and Replace & Next button'
+    }
 } finally { $hostForm.Dispose() }

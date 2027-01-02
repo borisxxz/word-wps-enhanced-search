@@ -1766,7 +1766,17 @@ namespace EnhancedSearchAddIn
             var act2 = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = Padding.Empty };
             act2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
             act2.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
-            _btnRepOne = MakeBtn(" 替换选中并下一处", "default", 31); ApplyBtnIcon(_btnRepOne, "replace", ColAccent); _btnRepOne.Click += (s, e) => ReplaceMatches(true);
+            _btnRepOne = MakeBtn(" 替换选中并下一处", "default", 31);
+            ApplyBtnIcon(_btnRepOne, "replace", ColAccent);
+            _btnRepOne.Click += (s, e) => ReplaceMatches(true);
+            // Word can deliver Enter to the focused button without a form's default-button click.
+            // If dialog processing already clicked it, KeyDown is never dispatched.
+            _btnRepOne.KeyDown += (s, e) =>
+            {
+                if (e.Handled || e.KeyData != Keys.Enter || !_btnRepOne.Focused) return;
+                e.SuppressKeyPress = true;
+                _btnRepOne.PerformClick();
+            };
             _btnRepAll = MakeBtn(" 全部保格式替换", "danger", 31); ApplyBtnIcon(_btnRepAll, "replace", ColDanger); _btnRepAll.Click += (s, e) => ReplaceMatches(false);
             CompactCaption(_btnRepOne, "替换本处", "Replace");
             CompactCaption(_btnRepAll, "全部替换", "Replace All");
@@ -3069,8 +3079,27 @@ namespace EnhancedSearchAddIn
             return false;
         }
 
+        // Replacing a hit advances the selection. Holding Enter must not edit the next hit.
+        private bool IsRepeatedReplaceEnter(Message msg)
+        {
+            const int WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104;
+            // Bit 30 is the previous key state. No key-up tracking is needed across focus changes.
+            if ((msg.Msg != WM_KEYDOWN && msg.Msg != WM_SYSKEYDOWN) ||
+                msg.WParam.ToInt64() != (int)Keys.Enter || (msg.LParam.ToInt64() & (1L << 30)) == 0)
+                return false;
+            Control target = Control.FromHandle(msg.HWnd);
+            return target != null && (target == _txtReplace || target == _btnRepOne);
+        }
+
+        // An embedded control may receive the key directly, without command preprocessing.
+        protected override bool ProcessKeyPreview(ref Message msg)
+        {
+            return IsRepeatedReplaceEnter(msg) || base.ProcessKeyPreview(ref msg);
+        }
+
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (IsRepeatedReplaceEnter(msg)) return true;
             if ((keyData == Keys.Left || keyData == Keys.Right || keyData == Keys.Home || keyData == Keys.End)
                 && _navBtns != null && _navBtns[_currentPage].Focused)
             {

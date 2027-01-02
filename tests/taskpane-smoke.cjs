@@ -57,6 +57,83 @@ async function checkSearchViewport(page, lang, width, height) {
   await page.waitForSelector('#queryHint', { state: 'hidden' });
 }
 
+async function testWpsEnter(browser) {
+  const page = await browser.newPage({ viewport: { width: 460, height: 691 }, offline: true });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.setDefaultTimeout(5000);
+  try {
+    await page.addInitScript(installSyntheticWps);
+    if (!packagedWps) await page.addInitScript({ path: path.resolve(__dirname, '../wps-js/wps-search-adapter.js') });
+    await page.goto(wpsUrl);
+    const keys = page.keyboard;
+    const rows = page.locator('.result-item');
+    const current = () => page.evaluate(() => Application.ActiveDocument.text);
+    const original = await current();
+    await page.evaluate(() => { Application.ActiveDocument.Range(2, 4).HighlightColorIndex = 4; });
+    const session = await page.context().newCDPSession(page);
+    const compose = text => session.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    // Send the candidate-confirmation key without inserting a newline into the textarea.
+    const candidate = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await page.focus('#txtQuery');
+    await compose('jiafang');
+    await compose('甲方'); // The pre-edit candidate already matches, but must not trigger selection.
+    await session.send('Input.dispatchKeyEvent', { ...candidate, type: 'rawKeyDown' });
+    await session.send('Input.dispatchKeyEvent', { ...candidate, type: 'keyUp' });
+    assert.deepEqual(await page.evaluate(() => Application.ActiveDocument.selected), []);
+    await keys.insertText('甲方');
+    assert.equal(await page.inputValue('#txtQuery'), '甲方');
+    await keys.press('Enter');
+    assert.equal(await rows.count(), 2);
+    assert.deepEqual(await page.evaluate(() => Application.ActiveDocument.selected), [2]);
+
+    await page.click('#btnHighlight');
+    const colors = () => page.evaluate(() => [2, 5].map(i => Application.ActiveDocument.Range(i, i + 2).HighlightColorIndex));
+    assert.deepEqual(await colors(), [7, 7]);
+    await page.focus('#txtReplace');
+    await compose('yifang');
+    await keys.press('Escape');
+    assert.deepEqual(await colors(), [7, 7]);
+    await compose('yifang');
+    await keys.press('Enter');
+    assert.equal(await current(), original, 'Enter in an active composition must not edit the document');
+    await keys.insertText('乙方');
+    assert.equal(await page.inputValue('#txtReplace'), '乙方');
+    await keys.press('Escape');
+    assert.deepEqual(await colors(), [4, 3]);
+    await page.evaluate(() => {
+      const input = document.getElementById('txtReplace');
+      // A legacy IME or the host itself may already have consumed the key.
+      const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+      event.preventDefault();
+      input.dispatchEvent(event);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
+    });
+    assert.deepEqual(await page.evaluate(() => Application.ActiveDocument.writes), []);
+
+    for (const target of ['#txtReplace', '#btnReplaceOne']) {
+      for (const text of ['乙方', '新甲方', '']) {
+        await page.evaluate(source => { Application.ActiveDocument.text = source; }, original);
+        await page.fill('#txtReplace', text);
+        await page.press('#txtQuery', 'Enter');
+        assert.equal(await rows.count(), 2);
+        await page.focus(target);
+        await keys.down('Enter');
+        assert.equal(await current(), original.replace('甲方', text));
+        await keys.down('Enter'); // A second keydown before keyup is an auto-repeat.
+        await keys.up('Enter');
+        assert.equal(await current(), original.replace('甲方', text), target + ' must not replace again while held');
+        assert.equal(await rows.count(), 1);
+        await keys.press('Enter');
+        assert.equal(await current(), original.replaceAll('甲方', text), target + ' must accept the next press');
+        assert.equal(await rows.count(), 0);
+      }
+    }
+    assert.deepEqual(errors, []);
+    console.log('PASS WPS JS IME, Esc and single replace/delete per Enter press', packagedWps ? 'packaged' : 'source');
+  } finally { await page.close(); }
+}
+
 async function testWpsRibbon(browser) {
   const context = await browser.newContext({ viewport: { width: 460, height: 720 }, offline: true });
   const errors = [];
@@ -571,6 +648,7 @@ async function testWpsAnnotations(browser, colorScheme) {
 (async () => {
   const browser = await chromium.launch({channel:'msedge', headless:true});
   try {
+    await testWpsEnter(browser);
     await testWpsRibbon(browser);
     for (const [width,height,colorScheme,deviceScaleFactor] of [
       [334,464,'dark',1.5], [460,596,'light',2], [320,550,'light',1], [400,760,'dark',1], [630,820,'light',1]
