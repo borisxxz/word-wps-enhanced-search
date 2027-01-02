@@ -104,6 +104,7 @@ namespace EnhancedSearchAddIn
         private bool _isZh = true;
         private bool _bindingUi;
         private int _currentPage;
+        private bool _pagePending;
         private int _historyCursor = -1;
 
         private readonly List<Dictionary<string, object>> _matches = new List<Dictionary<string, object>>();
@@ -403,12 +404,18 @@ namespace EnhancedSearchAddIn
             UpdateModeControls();
             RebuildQuickExamples();
             UpdateToolTips();
-            // Office sizes its hidden container several times before creating the controls.
-            // Show the requested page only once the host has assigned the initial bounds.
+            // Word can fire Load at 0x0 and issue a ribbon command before sizing the pane.
             Load += (s, e) => SelectPage(_currentPage);
-            SizeChanged += (s, e) => UpdateWrapLabelWidths();
+            SizeChanged += (s, e) =>
+            {
+                if (!HasPaneArea) return;
+                UpdateWrapLabelWidths();
+                if (_pagePending) SelectPage(_currentPage);
+            };
             DiagLog.Startup("constructor end");
         }
+
+        private bool HasPaneArea { get { return ClientSize.Width > 0 && ClientSize.Height > 0; } }
 
         private static void ThemeInputs(Control root)
         {
@@ -552,7 +559,7 @@ namespace EnhancedSearchAddIn
 
         private bool SelectSearchText(TextBox field)
         {
-            if (!field.Focus()) return false;
+            if (!HasPaneArea || !field.Focus()) return false;
             RevealSearchField(field);
             if (_pages[0].VerticalScroll.Visible) _pages[0].ScrollControlIntoView(field);
             field.SelectAll();
@@ -623,7 +630,7 @@ namespace EnhancedSearchAddIn
                 return;
             }
             // Wait for readiness without calling Focus repeatedly or re-reading the query.
-            if (!Visible || !_txtQuery.CanFocus)
+            if (!HasPaneArea || !Visible || !_txtQuery.CanFocus)
             {
                 DiagLog.Startup("editor not ready");
                 return;
@@ -1342,6 +1349,7 @@ namespace EnhancedSearchAddIn
             // Use the status row for the language switch when the title would displace the first hit.
             SizeChanged += (s, e) =>
             {
+                if (!HasPaneArea) return;
                 bool compact = ClientSize.Height < hdrH + navH + DefaultStatusHeight + _pages[0].AutoScrollMinSize.Height;
                 if (compact == (_btnLang.Parent == statusBar)) return;
                 bool focused = _btnLang.Focused;
@@ -1378,6 +1386,9 @@ namespace EnhancedSearchAddIn
         {
             if (idx != 0) CancelSearchFocus();
             _currentPage = idx;
+            _pagePending = !HasPaneArea;
+            if (_pagePending) return;
+
             for (int i = 0; i < _pages.Length; i++)
             {
                 bool active = i == idx;
@@ -1903,8 +1914,8 @@ namespace EnhancedSearchAddIn
                 _valTimer.Start();
             };
 
-            c1.ResumeLayout(false);
-            stack.ResumeLayout(false);
+            // Keep the wrapping rows suspended while the split container is being assembled.
+            _searchScroll.SuspendLayout();
             _searchScroll.Controls.Add(stack);
             _splitSearch.Panel1.Controls.Add(_searchScroll);
             _splitSearch.Panel1.Controls.Add(act1);
@@ -2023,6 +2034,9 @@ namespace EnhancedSearchAddIn
             _splitSearch.Panel2.Controls.Add(resCard);
 
             page.Controls.Add(_splitSearch);
+            c1.ResumeLayout(false);
+            stack.ResumeLayout(false);
+            _searchScroll.ResumeLayout(false);
             return page;
         }
 

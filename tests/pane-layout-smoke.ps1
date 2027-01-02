@@ -575,6 +575,51 @@ try {
     $pane.Dispose()
     if ($retry.Enabled) { throw 'Disposing the pane must stop the pending focus retry' }
     Write-LayoutResult 'PASS deferred query focus cancellation on tab change, hide and disposal'
+
+    # Word can load and request focus before assigning either dimension of its pane.
+    $pane = [EnhancedSearchAddIn.SearchPaneControl]::new()
+    $pane.Dock = 'None'
+    $pane.Size = [Drawing.Size]::Empty
+    $hostForm.Controls.Add($pane)
+    $pages = Get-PaneField '_pages'
+    $query = Get-PaneField '_txtQuery'
+    $retry = Get-PaneField '_focusTimer'
+    $query.Text = 'term'
+    $pane.FocusSearchInput()
+    foreach ($bounds in [Drawing.Size]::Empty,[Drawing.Size]::new(474,0),[Drawing.Size]::new(0,782)) {
+        $pane.Size = $bounds
+        [Windows.Forms.Application]::DoEvents()
+        if (!$pane.IsHandleCreated -or !$retry.Enabled -or $query.IsHandleCreated -or
+            @($pages | Where-Object IsHandleCreated).Count) {
+            throw "Expected a pending search without child page handles at $bounds"
+        }
+    }
+    $pane.Dock = 'Fill'
+    Start-Sleep -Milliseconds ($retry.Interval + 50)
+    [Windows.Forms.Application]::DoEvents()
+    if (!$pages[0].Visible -or !$query.Focused -or $query.SelectedText -cne 'term' -or $retry.Enabled) {
+        throw 'The first usable size did not restore search focus and the selected query'
+    }
+
+    # A previously shown editor can still accept focus when its host is empty.
+    $tab = (Get-PaneField '_navBtns')[0]
+    if (!$tab.Focus()) { throw 'Could not place focus on the search tab' }
+    $pane.Dock = 'None'
+    $pane.Size = [Drawing.Size]::Empty
+    $pane.FocusSearchInput()
+    [Windows.Forms.Application]::DoEvents()
+    if (!$tab.Focused -or !$retry.Enabled) { throw 'Empty pane moved focus into an invisible editor' }
+    $pane.SwitchToTab(1)
+    $pane.SwitchToTab(3)
+    $pane.Dock = 'Fill'
+    [Windows.Forms.Application]::DoEvents()
+    if ($retry.Enabled -or $query.Focused -or !$pages[3].Visible -or $pages[1].IsHandleCreated -or
+        @($pages | Where-Object Visible).Count -ne 1) {
+        throw 'Resizing did not honor the last ribbon request or cancel pending search focus'
+    }
+    $pane.Dispose()
+    Write-LayoutResult 'PASS empty pane waits for both dimensions, honors the last tab and defers search focus'
+
     $pane = [EnhancedSearchAddIn.SearchPaneControl]::new()
     $pane.SwitchToTab(1)
     $hostForm.Controls.Add($pane)
