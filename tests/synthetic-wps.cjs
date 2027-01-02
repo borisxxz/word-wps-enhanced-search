@@ -9,14 +9,17 @@ module.exports = function installSyntheticWps(extraStoryLength = 0) {
     const controls = included => ({ Count: included ? 1 : 0, Item: () => included ? lockedControl : null });
     Object.defineProperty(doc, 'ContentControls', { get: () => controls(doc.locked != null) });
     const visibleStart = origin + extraStoryLength;
-    function range(start = origin, end = visibleStart + doc.text.length) {
+    function range(start = origin, end) {
       return {
         get Start() {
           if (doc.closed) throw new Error('Document closed');
           if (doc.busyRead === start) throw new Error('Host busy');
           return start;
         },
-        End: end,
+        // Like WPS, a duplicate of the whole paragraph follows its changing end.
+        // A range explicitly clipped to a hit or selection keeps its own bounds.
+        get End() { return end === undefined ? visibleStart + doc.text.length : end; },
+        set End(value) { end = value; },
         get StoryType() { return doc.storyType || 1; },
         get ParentContentControl() { return this.Start === doc.locked ? lockedControl : null; },
         get ContentControls() { return controls(this.Start < doc.locked && this.End > doc.locked); },
@@ -30,7 +33,7 @@ module.exports = function installSyntheticWps(extraStoryLength = 0) {
           if (doc.ignoredWrite === start) return;
           for (let i = this.Start; i < this.End; i++) colors.set(i, value);
         },
-        get Duplicate() { return range(this.Start, this.End); },
+        get Duplicate() { return range(this.Start, end); },
         get Text() {
           if (doc.blockedStart === this.Start) throw new Error('Range unavailable');
           return doc.text.slice(Math.max(0, this.Start - visibleStart), Math.max(0, this.End - visibleStart));

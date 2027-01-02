@@ -1069,6 +1069,57 @@
     }).catch(reportEditError);
   }
 
+  function bindSearchEnter() {
+    var query = $('txtQuery'), replace = $('txtReplace'), button = $('btnReplaceOne');
+    var imePending = false;
+    var held = false;
+    var releasedAt = null;
+    window.addEventListener('blur', function () {
+      imePending = held = false;
+      releasedAt = null;
+    });
+    // Focus can move between controls before keyup. Releasing a modifier can
+    // also reset the host's repeat flag while Enter is still physically down.
+    document.addEventListener('keyup', function (e) {
+      if (e.key === 'Enter') {
+        held = imePending = false;
+        releasedAt = e.timeStamp;
+      } else if (e.key === ' ' || e.key === 'Escape' || /^[0-9]$/.test(e.key)) {
+        imePending = false;
+      }
+    }, true);
+    function onKeyDown(e) {
+      if (e.defaultPrevented) return;
+      // Linux WPS can deliver an IME commit as unidentified key 229 + text,
+      // then pass the first repeated Enter as a new press without a release.
+      if (e.isComposing || e.keyCode === 229) {
+        if (e.key === 'Enter' || e.code === 'Enter' || e.code === 'NumpadEnter' ||
+            (e.keyCode === 229 && !e.code)) imePending = true;
+        return;
+      }
+      if (e.key !== 'Enter') return;
+      // X11 may deliver the tail of a repeat as up/down at the same timestamp.
+      if (e.timeStamp === releasedAt) { e.preventDefault(); return; }
+      var wasHeld = held;
+      held = true;
+      if (e.currentTarget === query && e.shiftKey && !e.ctrlKey) return;
+      if (e.repeat || wasHeld || imePending) {
+        e.preventDefault();
+        if (imePending && !e.repeat) setStatus(i18n.t('statusReleaseEnter'), '', 'statusReleaseEnter');
+        return;
+      }
+      // A focused button already generates a click for an ordinary Enter.
+      if (e.currentTarget === button) return;
+      e.preventDefault();
+      if (e.currentTarget === query) executeSearch();
+      else executeReplace(true);
+    }
+    [query, replace, button].forEach(function (control) {
+      control.addEventListener('keydown', onKeyDown);
+      control.addEventListener('blur', function () { imePending = false; });
+    });
+  }
+
   function bindEvents() {
     // Global Power-User Keyboard Shortcuts
     document.addEventListener('keydown', function (e) {
@@ -1176,23 +1227,12 @@
     $('btnNextMatch').onclick = function () { stepMatch(1); };
 
     $('txtQuery').addEventListener('input', scheduleValidate);
+    bindSearchEnter();
     $('txtQuery').addEventListener('keydown', function (e) {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Enter' && (e.ctrlKey || !e.shiftKey)) {
-        e.preventDefault();
-        executeSearch();
-      } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
         e.preventDefault();
         cycleSearchHistory(e.key === 'ArrowUp' ? 1 : -1);
-      }
-    });
-
-    $('txtReplace').addEventListener('keydown', function (e) {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        // The next hit is selected immediately. Require a new press to edit it.
-        if (!e.repeat) executeReplace(true);
       }
     });
 
@@ -1208,10 +1248,6 @@
 
     $('btnClearHighlight').onclick = function () { clearTempHighlights(false); };
 
-    $('btnReplaceOne').addEventListener('keydown', function (e) {
-      // A focused button also generates a click on each repeated Enter.
-      if (e.key === 'Enter' && e.repeat) e.preventDefault();
-    });
     $('btnReplaceOne').onclick = function () { executeReplace(true); };
     $('btnReplaceAll').onclick = function () { executeReplace(false); };
 

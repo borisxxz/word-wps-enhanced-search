@@ -57,6 +57,84 @@ async function checkSearchViewport(page, lang, width, height) {
   await page.waitForSelector('#queryHint', { state: 'hidden' });
 }
 
+// Linux WPS can commit Pinyin as key 229 + input without releasing Enter to the
+// page. The first repeat then arrives as an ordinary Enter, even on the keypad.
+async function checkWpsImeRelease(page, original) {
+  const outcome = await page.evaluate(async source => {
+    const doc = Application.ActiveDocument;
+    doc.text = source;
+    doc.writes.length = doc.selected.length = 0;
+    const query = document.getElementById('txtQuery');
+    const replace = document.getElementById('txtReplace');
+    const button = document.getElementById('btnReplaceOne');
+    const enter = (el, stamp, { up, ...extra } = {}) => {
+      const e = new KeyboardEvent(up ? 'keyup' : 'keydown', {
+        bubbles: true, cancelable: true, key: 'Enter', code: 'Enter', ...extra
+      });
+      Object.defineProperty(e, 'timeStamp', { value: stamp });
+      return el.dispatchEvent(e);
+    };
+    const commit = (el, value) => {
+      el.focus();
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Unidentified', keyCode: 229, bubbles: true }));
+      el.value = value;
+      el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: value, bubbles: true }));
+    };
+    const release = (el, key) => el.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true }));
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    commit(query, '甲方');
+    enter(query, 100);
+    enter(query, 140, { up: true });
+    await tick();
+    const beforeSearch = doc.selected.slice();
+    commit(query, '甲方');
+    release(query, ' ');
+    enter(query, 141);
+    enter(query, 155, { up: true });
+    await tick();
+    const afterSearch = doc.selected.slice();
+    commit(replace, 'bingfang');
+    release(replace, 'Control');
+    enter(replace, 805, { code: 'NumpadEnter' });
+    enter(replace, 845, { code: 'NumpadEnter', repeat: true });
+    enter(replace, 885, { code: 'NumpadEnter', up: true });
+    // X11 can also deliver a trailing down with the exact release timestamp.
+    enter(replace, 885, { code: 'NumpadEnter' });
+    await tick();
+    const beforeEdit = [doc.text, doc.writes.slice(), document.getElementById('statusText').textContent];
+    enter(replace, 886);
+    await tick();
+    release(replace, 'Control');
+    enter(replace, 915); // The modifier transition reset repeat, but Enter is still down.
+    enter(replace, 926, { repeat: true });
+    enter(replace, 966, { up: true });
+    enter(replace, 966);
+    await tick();
+    const afterEdit = [doc.text, doc.writes.slice(), doc.selected.slice()];
+    button.focus();
+    enter(button, 1010, { repeat: true });
+    enter(query, 1050, { up: true }); // Focus may change between down and up.
+    const duplicateClick = enter(button, 1050);
+    const freshClick = enter(button, 1051);
+    enter(button, 1060, { up: true });
+    commit(replace, '丙方');
+    release(replace, '2');
+    enter(replace, 1080);
+    enter(replace, 1100, { up: true });
+    await tick();
+    return { beforeSearch, afterSearch, beforeEdit, afterEdit, duplicateClick, freshClick, text: doc.text };
+  }, original);
+  assert.deepEqual(outcome.beforeSearch, [], 'Unreleased IME Enter must not search');
+  assert.deepEqual(outcome.afterSearch, [2]);
+  assert.equal(outcome.beforeEdit[0], original, 'Confirming Pinyin must not replace a match');
+  assert.deepEqual(outcome.beforeEdit[1], []);
+  assert.match(outcome.beforeEdit[2], /松开回车|Release Enter/);
+  assert.deepEqual(outcome.afterEdit, [original.replace('甲方', 'bingfang'), [2], [2, 11]]);
+  assert.equal(outcome.duplicateClick, false);
+  assert.equal(outcome.freshClick, true);
+  assert.equal(outcome.text, original.replace('甲方', 'bingfang').replace('甲方', '丙方'));
+}
+
 async function testWpsEnter(browser) {
   const page = await browser.newPage({ viewport: { width: 460, height: 691 }, offline: true });
   const errors = [];
@@ -129,6 +207,7 @@ async function testWpsEnter(browser) {
         assert.equal(await rows.count(), 0);
       }
     }
+    await checkWpsImeRelease(page, original);
     assert.deepEqual(errors, []);
     console.log('PASS WPS JS IME, Esc and single replace/delete per Enter press', packagedWps ? 'packaged' : 'source');
   } finally { await page.close(); }
